@@ -1,0 +1,106 @@
+"""Measure a candidate workspace with the operator's development evaluator."""
+
+import json
+import math
+import os
+from dataclasses import dataclass, field
+from hashlib import sha256
+from pathlib import Path
+
+from .artifacts import protected_inputs
+from .sandbox import ExperimentError, SandboxError, capture
+
+
+@dataclass(frozen=True)
+class ProjectObservation:
+    id: str
+    candidate_id: str
+    outcome: str
+    score: float | None = None
+    delta_from_baseline: float | None = None
+    error: str | None = None
+    metrics: dict[str, int | float] = field(default_factory=dict)
+    checks: dict[str, dict[str, str]] = field(default_factory=dict)
+    failure_kind: str | None = None
+
+
+async def evaluate_project(codex: str | None, workspace: Path, evaluation: dict, observation_id: str,
+                           node: str, timeout: float) -> ProjectObservation:
+    command = evaluation.get("command")
+    if not command:
+        return ProjectObservation(observation_id, node, "unscored")
+    if codex is None:
+        raise SandboxError("Install Codex CLI to run a project evaluator")
+    env = {key: value for key, value in os.environ.items() if key in {
+        "HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "UV_PYTHON_INSTALL_DIR"
+    }}
+    env.update({"UV_CACHE_DIR": str(workspace / ".uv-cache"), "PYTHONDONTWRITEBYTECODE": "1"})
+    config = 'permissions.eevee-project={filesystem={":root"="read",' + json.dumps(str(workspace)) + (
+        '="write"},network={enabled=false}}')
+    try:
+        result = await capture([codex, "sandbox", "-P", "eevee-project", "-C", str(workspace),
+                                "-c", config, "--", "/bin/sh", "-c", command],
+                               cwd=workspace, env=env, timeout=timeout, output_limit=2 * 1024 * 1024)
+    except TimeoutError:
+        return ProjectObservation(observation_id, node, "execution_error",
+                                  error=f"Evaluator timed out after {timeout:g}s.", failure_kind="timeout")
+    except (OSError, ExperimentError) as error:
+        kind = "launch_error" if isinstance(error, OSError) else "output_error"
+        return ProjectObservation(observation_id, node, "execution_error",
+                                  error=str(error) or type(error).__name__, failure_kind=kind)
+    if evaluation["mode"] == "exit_code":
+        return ProjectObservation(observation_id, node, "passed" if result.code == 0 else "failed",
+                                  float(result.code == 0),
+                                  error=result.stderr.decode(errors="replace")[-1200:] if result.code else None)
+    if result.code:
+        return ProjectObservation(observation_id, node, "execution_error", failure_kind="nonzero_exit",
+                                  error=f"Evaluator exited {result.code}: {result.stderr.decode(errors='replace')[-1200:]}")
+    lines = result.stdout.decode(errors="replace").strip().splitlines()
+    try:
+        payload = json.loads(lines[-1])
+        value = payload.get("score") if isinstance(payload, dict) else payload
+        if not finite_number(value):
+            raise ValueError
+    except (IndexError, ValueError, RecursionError):
+        return ProjectObservation(
+            observation_id, node, "execution_error", failure_kind="invalid_output",
+            error="Evaluator must print a finite score or a JSON object with score on its last line",
+        )
+    metrics, checks = evaluator_details(payload) if isinstance(payload, dict) else ({}, {})
+    return ProjectObservation(observation_id, node, "measured", value, metrics=metrics, checks=checks)
+
+
+def finite_number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def evaluator_details(payload):
+    metrics = payload.get("metrics")
+    metrics = {name: value for name, value in metrics.items() if finite_number(value)} if isinstance(metrics, dict) else {}
+    checks = {}
+    supplied = payload.get("checks")
+    if isinstance(supplied, dict):
+        for name, check in supplied.items():
+            if not isinstance(check, dict):
+                continue
+            status = check.get("status")
+            if status not in ("passed", "failed", "not_assessed"):
+                continue
+            entry = {"status": status}
+            if isinstance(check.get("evidence"), str):
+                entry["evidence"] = check["evidence"]
+            checks[name] = entry
+    return metrics, checks
+
+
+def evaluation_contract_id(evaluation, manifest):
+    contract = {
+        "command": evaluation.get("command"), "mode": evaluation["mode"],
+        "direction": evaluation.get("direction", "maximize"), "metric": evaluation.get("metric"),
+        "split": evaluation.get("split"), "timeout_seconds": evaluation.get("timeout_seconds", 300),
+        "protected": protected_inputs(manifest, evaluation.get("protected_paths", ())),
+    }
+    return sha256(json.dumps(contract, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
