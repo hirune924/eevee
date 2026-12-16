@@ -5,6 +5,7 @@ from time import time
 from typing import Literal
 from uuid import uuid4
 
+from ..language import LANGUAGES, study_language
 from .tree import ACTIVE_ATTEMPTS
 
 
@@ -93,20 +94,22 @@ def check_dispatch(run, tree, deliverable, hypothesis_id, verification):
 
 def prompt(run, attempts, feed=None):
     cfg = state(run)
-    lines = [f"Eevee research mode: {cfg['mode']} (revision {cfg['revision']})."]
+    language = LANGUAGES[study_language(run)]
+    lines = [f"Eevee research mode: {cfg['mode']} (revision {cfg['revision']}). "
+             f"Default language for research records and consultations: {language}."]
     if cfg["mode"] == "plan":
         lines.append(
             "Plan with the user. Investigate the task and sources, publish or revise the solution map via "
             "strategy_update, then discuss priorities, competing approaches, evidence and evaluation. "
             "You may delegate background research with deliverable='report'. Respect any user budget. "
-            "Do not start candidate experiments or conclude the study yet. Present the plan in Japanese via "
+            "Do not start candidate experiments or conclude the study yet. Present the plan via "
             "consult_user(kind='plan', revision=..., summary=..., options=..., recommendation=..., question=...). "
             "End the turn after presenting it. Feedback revises the plan until the Interface changes mode.")
     elif cfg["mode"] == "interactive":
         lines.append(
             "Use consult_user(kind='strategy') at important forks: a premise fails, a new field opens, "
             "local work dominates, or competing approaches need a value judgment. Give evidence, meaningful "
-            "alternatives, your recommendation and a concrete question in Japanese. Use kind='progress' for news.")
+            "alternatives, your recommendation and a concrete question. Use kind='progress' for news.")
         if count := cfg.get("every_attempts"):
             done = completed(attempts) - cfg["completed_at_review"]
             lines.append(f"Review every {count} resolved assignments ({done} since the last review). "
@@ -138,9 +141,16 @@ class Dialogue:
     def fallback(self, run, attempts, text, kind):
         """A model may return its review as plain text instead of calling the MCP tool."""
         planning = kind == "plan"
-        summary = (text or "").strip() or f"完了した依頼は{completed(attempts)}件です。"
+        count = completed(attempts)
+        if study_language(run) == "en":
+            return self.publish(
+                run, kind, state(run)["revision"], (text or "").strip() or f"Assignments completed: {count}.",
+                recommendation="Review the solution map and evaluation criteria before running experiments."
+                if planning else "Continue the current strategy and reassess it as new results arrive.",
+                question="Should we start the experiments or revise the plan?" if planning
+                else "Which direction should we prioritize or which assumption should we revisit?")
         return self.publish(
-            run, kind, state(run)["revision"], summary,
+            run, kind, state(run)["revision"], (text or "").strip() or f"完了した依頼は{count}件です。",
             recommendation="解法の地図と評価条件を確認してから実験に進みます。" if planning
             else "現在の探索方針を維持し、新しい結果を次の判断に反映します。",
             question="実験に進みますか？ 計画を修正する点はありますか？" if planning

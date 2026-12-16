@@ -7,12 +7,14 @@ from pathlib import Path
 
 import uvicorn
 
+from ..language import add_language_option
 from .app import create_app
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="eevee view", description="Inspect current and saved Eevee studies.")
     parser.add_argument("--cwd", type=Path, default=Path.cwd(), help="project containing the Eevee research")
+    add_language_option(parser)
     parser.add_argument("--port", type=int, default=0, help="local port (0 chooses an available port)")
     parser.add_argument("--no-open", action="store_true", help="print the URL and leave the browser closed")
     args = parser.parse_args(argv)
@@ -36,6 +38,7 @@ def main(argv: list[str]) -> int:
                 webbrowser.open(url)
             except webbrowser.Error:
                 pass  # The printed URL remains available.
-        server = uvicorn.Server(uvicorn.Config(create_app(project), access_log=False, log_level="warning"))
+        app = create_app(project, language=args.language)
+        server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level="warning"))
         server.run(sockets=[listener])
     return 0

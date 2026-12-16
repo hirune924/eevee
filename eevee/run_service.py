@@ -17,6 +17,7 @@ from starlette.routing import Route
 from .research.engine import ACTIVE, RunEngine, explicit_condition
 from .research import interaction
 from .agents.permissions import interface_permissions, native_request
+from .language import DEFAULT_LANGUAGE, study_language, validate_language
 from .research.routing import secondary_config
 from .research.context import present
 from .research.briefs import related_entry
@@ -53,14 +54,16 @@ class Service:
         if body["provider"] not in {"codex", "claude"}:
             raise ValueError("Choose Codex or Claude Code.")
         secondary = secondary_config(body["provider"], body.get("secondary"))
+        language = validate_language(body.get("language", DEFAULT_LANGUAGE))
         key = token_urlsafe(32)
         self.channels[key] = {"provider": body["provider"], "model": body.get("model"),
-                              "max_attempts": body.get("max_attempts"),
+                              "language": language, "max_attempts": body.get("max_attempts"),
                               "web_search": body.get("web_search"), "refs": {}}
+        result = {"channel": key, "language": language}
         if secondary:
             self.channels[key]["secondary"] = secondary
-            return JSONResponse({"channel": key, "secondary": secondary})
-        return JSONResponse({"channel": key})
+            result["secondary"] = secondary
+        return JSONResponse(result)
 
     async def bind(self, request):
         body = await request.json()
@@ -83,8 +86,11 @@ class Service:
         self.contexts[ref] = binding
         run_id = self.engine.store.current(provider, conversation)
         result = {"context_ref": ref, "run_id": run_id}
+        if channel:
+            result["language"] = channel["language"]
         if run_id:
             run = self.engine.lookup("run", run_id)
+            result["language"] = study_language(run)
             cfg = interaction.state(run)
             result["research_mode"] = cfg["mode"]
             result["review_pending"] = bool(interaction.waiting(run) or cfg.get("questions"))
@@ -103,6 +109,7 @@ class Service:
             run = self.engine.start(channel["provider"], conversation, body["command_id"], body["goal"],
                                     channel["model"], body.get("evaluation"), permissions,
                                     user_request=native_request(channel["provider"], binding),
+                                    language=channel["language"],
                                     secondary=channel.get("secondary"),
                                     interaction_config=interaction.requested(body),
                                     max_attempts=channel.get("max_attempts"),

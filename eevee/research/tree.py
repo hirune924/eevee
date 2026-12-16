@@ -4,6 +4,7 @@ from collections import defaultdict
 from functools import cached_property
 from uuid import uuid4
 
+from ..language import study_language
 from . import evidence as sources
 from .solution_map import SolutionMap
 
@@ -56,7 +57,7 @@ class HypothesisTree:
     def __init__(self, store, run):
         self.store, self.run = store, run
         self.root_id = run["id"]
-        self.solution_map = SolutionMap(store, self.root_id)
+        self.solution_map = SolutionMap(store, self.root_id, study_language(run))
         self.attempts = store.list("attempt", self.root_id)
         self.plans = defaultdict(list)
         for plan in store.list("experiment_plan", self.root_id):

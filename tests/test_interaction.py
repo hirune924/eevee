@@ -91,6 +91,9 @@ class ResearchDialogue(unittest.IsolatedAsyncioTestCase):
         await self.wait_until(lambda: rid in e.waiting, rid)
         first = (await self.interface("research_watch"))["run"]["interaction"]["latest"]
         self.assertEqual(first["status"], "waiting")
+        self.assertEqual(started["language"], "en")
+        self.assertIn("English", prompts[0])
+        self.assertNotIn("Japanese", prompts[0])
         self.assertIn("consult_user", prompts[0])
         with self.assertRaises(ValueError):
             e.delegate(rid, "train", reason="start")

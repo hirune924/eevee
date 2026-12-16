@@ -14,6 +14,7 @@ from mcp.shared.exceptions import McpError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, create_model
 
+from .language import DEFAULT_LANGUAGE, LANGUAGES, study_language
 from .research.selection import HypothesisEstimate
 from .research.plans import ExperimentPlan
 from .research.evidence import Citation
@@ -29,7 +30,7 @@ STUDY_INSTRUCTIONS = (
     "A requested review interval is not a trial limit. Set wait_for_review only if explicitly asked to wait. "
     "During planning follow research_watch until a plan arrives. In interactive mode watch for consultations "
     "while monitoring. On reconnect check run.interaction.latest and questions via research_status. "
-    "Present the summary, alternatives, recommendation and question conversationally in the user's language. "
+    "Present the summary, alternatives, recommendation and question in the study's response language. "
     "A waiting review needs a user response. For plan revisions or answers call research_steer with reply_to. "
     "For plan approval call research_mode with reply_to and the desired mode. Never approve on the user's behalf. "
     "Advisory reviews continue independently. Keep the user's answer distinct from permission approvals. "
@@ -76,6 +77,14 @@ class ApprovalResponse(BaseModel):
 
 class RepeatableApprovalResponse(ApprovalResponse):
     remember: bool = Field(default=False, description="Also allow this exact request if it recurs in this study.")
+
+
+class JapaneseApprovalResponse(ApprovalResponse):
+    confirm: bool = Field(description="上記の操作を許可する場合のみチェックしてください。")
+
+
+class JapaneseRepeatableApprovalResponse(JapaneseApprovalResponse):
+    remember: bool = Field(default=False, description="この研究で同一の要求があったときも許可します。")
 
 
 class Connection:
@@ -180,16 +189,22 @@ def operator_server(connection):
         request = next((item for item in state["approvals"] if item["id"] == request_id), None)
         if request is None:
             raise ValueError("That request is not pending in this conversation's study.")
-        message = (f"{request['client']} {request['role']} requests {request['operation']}\n\n"
-                   f"{json.dumps(request['detail'], ensure_ascii=False, indent=2)}")
+        japanese = study_language(state["run"]) == "ja"
+        actor = f"{request['client']} {request['role']}"
+        title = (f"{actor} からの確認依頼　{request['operation']}" if japanese
+                 else f"{actor} requests {request['operation']}")
+        message = title + "\n\n" + json.dumps(request["detail"], ensure_ascii=False, indent=2)
         questions = request["questions"]
-        schema = RepeatableApprovalResponse if request.get("reusable") else ApprovalResponse
         if questions:
             native_questions = request["detail"].get("questions", [])
             fields = {f"answer_{i + 1}": (str, Field(description=(native_questions[i].get("question", key)
                                                                   if i < len(native_questions) else key)))
                       for i, key in enumerate(questions)}
             schema = create_model("ResearchAnswers", **fields)
+        elif japanese:
+            schema = JapaneseRepeatableApprovalResponse if request.get("reusable") else JapaneseApprovalResponse
+        else:
+            schema = RepeatableApprovalResponse if request.get("reusable") else ApprovalResponse
         try:
             result = await ctx.elicit(message, schema)
         except (McpError, TimeoutError, ValueError):
@@ -314,7 +329,7 @@ def coordinator_server(connection, *, reader=False):
     async def consult_user(kind: Kind, revision: int, summary: str, question: str | None = None,
                            options: list[str] | None = None, recommendation: str | None = None,
                            evidence: list[str] | None = None, hypothesis_id: str | None = None) -> dict:
-        """Share a Japanese plan, strategy review, progress report or essential question with the Interface.
+        """Share a plan, strategy review, progress report or essential question in the study's language.
         Use the latest research mode revision. For plan and strategy give a summary, alternatives, recommendation,
         question and supporting trial IDs. For a necessary user decision use question with the affected hypothesis_id.
         If status is waiting, end the turn. For advisory continue. For open work on independent branches."""
@@ -494,7 +509,7 @@ def coordinator_server(connection, *, reader=False):
     return server
 
 
-def bind_hook(provider):
+def bind_hook(provider, language=DEFAULT_LANGUAGE):
     data = json.load(sys.stdin)
     socket, _ = local_paths(Path(data["cwd"]).resolve())
     channel = os.environ.get(INTERFACE_CHANNEL)
@@ -516,7 +531,10 @@ def bind_hook(provider):
                 f"Eevee has a pending consultation. Read research_status(context_ref='{ref}') before replying. "
                 "Use research_steer for feedback or research_mode for plan approval."}}))
         return
+    name = LANGUAGES[binding.get("language", language)]
     context = (f"Eevee is connected to this conversation. For Eevee research tools use the latest context_ref {ref}. "
+               f"Use {name} for replies, plans and research updates unless the user requests otherwise. "
+               "Preserve the user's original requirements, code and quoted evidence. "
                + STUDY_INSTRUCTIONS)
     if secondary := binding.get("secondary"):
         context += (f" New studies keep {provider} as Coordinator. Eevee routes a target share of "

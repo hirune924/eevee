@@ -1,53 +1,55 @@
+import {t, locale} from "./i18n.js";
 import {researchWiki} from "./wiki.js";
 
 const $ = (id) => document.getElementById(id);
 const byStatus = {
-  field: "研究分野", approach: "アプローチ", shared: "共通・未分類",
-  root: "起点", running: "実行中", queued: "待機中", pending: "未着手", tested: "検証済み",
-  needs_retry: "要再試行", unconfirmed: "提出種別の確認が必要", completed: "完了", failed: "失敗",
-  paused: "一時停止", pausing: "停止処理中", cancelling: "取消処理中", cancelled: "取消済み",
-  interrupted: "中断", incomplete: "未完了", unknown: "結果不明", adopted: "採用",
-  baseline_retained: "基準を維持", undetermined: "判定不能", frozen: "候補を固定", evaluating: "採点中",
-  measured: "採点済み", unscored: "採点なし", execution_error: "実行エラー", invalid: "評価条件が不一致",
-  unchanged: "変更なし", evaluation_error: "評価失敗", implementation_failed: "実装確認に失敗",
-  observed: "評価結果あり", reported: "報告あり", passed: "合格", check_failed: "不合格", not_assessed: "未確認",
+  field: t("Field"), approach: t("Approach"), shared: t("Shared"),
+  root: t("Root"), running: t("Running"), queued: t("Queued"), pending: t("Pending"), tested: t("Tested"),
+  needs_retry: t("Retry needed"), unconfirmed: t("Check submission type"), completed: t("Completed"), failed: t("Failed"),
+  paused: t("Paused"), pausing: t("Pausing"), cancelling: t("Cancelling"), cancelled: t("Cancelled"),
+  interrupted: t("Interrupted"), incomplete: t("Incomplete"), unknown: t("Unknown outcome"), adopted: t("Adopted"),
+  baseline_retained: t("Baseline retained"), undetermined: t("Inconclusive"), frozen: t("Candidate frozen"), evaluating: t("Evaluating"),
+  measured: t("Scored"), unscored: t("Unscored"), execution_error: t("Execution error"), invalid: t("Evaluation mismatch"),
+  unchanged: t("Unchanged"), evaluation_error: t("Evaluation failed"), implementation_failed: t("Implementation check failed"),
+  observed: t("Evaluated"), reported: t("Reported"), passed: t("Passed"), check_failed: t("Check failed"), not_assessed: t("Not assessed"),
 };
-const checkLabels = {passed: "合格", failed: "不合格", not_assessed: "未確認"};
+const checkLabels = {passed: t("Passed"), failed: t("Check failed"), not_assessed: t("Not assessed")};
 const actionName = {
-  "workspace.retained": "作業コピーを保留", "history.unavailable": "Git履歴の記録に失敗",
-  "experiment.plan_published": "実験計画を共有", "strategy.updated": "探索方針を更新",
-  "run.created": "研究を登録", "run.running": "研究を開始", "run.resuming": "研究を再開",
-  "run.incomplete": "研究は未完了", "run.paused": "研究を一時停止", "run.interrupted": "研究が中断",
-  "run.failed": "研究でエラー", "run.cancelled": "研究を取り消し", "run.completed": "研究が完了",
-  "hypothesis.proposed": "仮説を登録", "hypothesis.summarized": "仮説の知見を更新",
-  "hypothesis.pruned": "枝の過去の判断を記録", "hypothesis.deferred": "枝の優先度を下げた理由を記録",
-  "hypothesis.reopened": "枝の優先度を再検討",
-  "attempt.queued": "試行を委譲", "attempt.running": "試行を開始", "attempt.artifact_saved": "成果物を保存",
-  "attempt.completed": "試行が終了", "attempt.failed": "試行が失敗", "attempt.interrupted": "試行が中断",
-  "attempt.unknown": "試行の結果が不明", "attempt.reviewed": "試行の結果を見直し", "evaluation.baseline": "基準を計測",
-  "evaluation.duplicate": "同じ条件の評価を検出", "research.observations_delivered": "観測をCoordinatorへ共有",
-  "research.conclusion_proposed": "Coordinatorが終了を提案", "research.concluded": "研究の結論を記録",
-  "research.checkpoint": "研究の途中経過を記録", "research.continued": "研究を継続",
-  "approval.requested": "承認・確認を要求",
-  "approval.answered": "承認・確認への回答", "approval.expired": "承認・確認が失効",
-  "approval.reused": "以前の承認を再利用", "user.direction_recorded": "ユーザーの指示を記録",
-  "user.request_recovered": "会話から依頼を復元", "research.stagnation": "探索の停滞を検知",
-  "session.connected": "エージェントが接続", "session.restored_from_study": "研究の記録から会話を再構成",
-  "session.model_resolved": "研究で使うモデルを記録",
-  "session.progress": "ツール操作", "final.frozen": "候補を固定", "final.evaluating": "保持セットの採点を開始",
-  "final.baseline_measured": "保持セットで基準を計測", "final.completed": "保持セットの採点が終了",
+  "workspace.retained": t("Workspace retained"), "history.unavailable": t("Could not save Git history"),
+  "experiment.plan_published": t("Experiment plan shared"), "strategy.updated": t("Strategy updated"),
+  "run.created": t("Study created"), "run.running": t("Study started"), "run.resuming": t("Study resumed"),
+  "run.incomplete": t("Study incomplete"), "run.paused": t("Study paused"), "run.interrupted": t("Study interrupted"),
+  "run.failed": t("Study failed"), "run.cancelled": t("Study cancelled"), "run.completed": t("Study completed"),
+  "hypothesis.proposed": t("Hypothesis proposed"), "hypothesis.summarized": t("Findings updated"),
+  "hypothesis.pruned": t("Past branch decision recorded"), "hypothesis.deferred": t("Reason for lowering priority recorded"),
+  "hypothesis.reopened": t("Branch priority reconsidered"),
+  "attempt.queued": t("Trial assigned"), "attempt.running": t("Trial started"), "attempt.artifact_saved": t("Artifact saved"),
+  "attempt.completed": t("Trial completed"), "attempt.failed": t("Trial failed"), "attempt.interrupted": t("Trial interrupted"),
+  "attempt.unknown": t("Trial outcome unknown"), "attempt.reviewed": t("Trial reviewed"), "evaluation.baseline": t("Baseline measured"),
+  "evaluation.duplicate": t("Equivalent evaluation found"), "research.observations_delivered": t("Observations sent to Coordinator"),
+  "research.conclusion_proposed": t("Coordinator proposed completion"), "research.concluded": t("Conclusion recorded"),
+  "research.checkpoint": t("Checkpoint saved"), "research.continued": t("Study continued"),
+  "research.mode_changed": t("Research mode changed"), "research.consultation": t("Coordinator consultation"),
+  "approval.requested": t("Approval or input requested"),
+  "approval.answered": t("Request answered"), "approval.expired": t("Request expired"),
+  "approval.reused": t("Approval reused"), "user.direction_recorded": t("User instructions saved"),
+  "user.request_recovered": t("Request restored from conversation"), "research.stagnation": t("Progress stalled"),
+  "session.connected": t("Agent connected"), "session.restored_from_study": t("Session restored from study records"),
+  "session.model_resolved": t("Model recorded"),
+  "session.progress": t("Tool call"), "final.frozen": t("Candidate frozen"), "final.evaluating": t("Holdout evaluation started"),
+  "final.baseline_measured": t("Holdout baseline measured"), "final.completed": t("Holdout evaluation finished"),
 };
 const providers = {codex: "Codex", claude: "Claude Code"};
 const routingReasons = {
-  primary: "メイン担当", independent: "独立した調査", new_direction: "新しい解法の検証",
-  share: "設定した割合に応じて担当", continuation: "前の試行を継続", strategy_review: "戦略相談",
+  primary: t("Primary provider"), independent: t("Independent investigation"), new_direction: t("New approach"),
+  share: t("Target allocation"), continuation: t("Continuation"), strategy_review: t("Strategy review"),
 };
 function executorLabel(item) {
   return [providers[item.provider], item.model ?? item.requested_model, routingReasons[item.routing_reason]]
     .filter(Boolean).join(" · ");
 }
 const activeStatuses = new Set(["queued", "running", "pausing", "cancelling"]);
-const formatter = new Intl.NumberFormat("ja-JP", {maximumSignificantDigits: 7});
+const formatter = new Intl.NumberFormat(locale, {maximumSignificantDigits: 7});
 const state = {
   runs: [], runId: null, model: null, nodeId: null, attemptId: null, tab: "detail", trail: "tree",
   etag: null, snapshotRequest: 0, collapsed: new Map(), diffCache: new Map(),
@@ -87,7 +89,7 @@ function badge(code) {
 }
 function title(text, limit = 115) {
   const first = (text || "").trim().split("\n")[0].replace(/^#+\s*/, "");
-  if (!first) return "名称未設定の研究";
+  if (!first) return t("Untitled study");
   const sentence = first.match(/^.{12,114}?(?:[。！？]|[.!?](?=\s|$))/u)?.[0];
   const headline = sentence ?? first;
   if (headline.length <= limit) return headline;
@@ -164,7 +166,7 @@ function selectRun(runId, {fromURL = false, ...route} = {}) {
   $("tree-search").value = "";
   $("tree-filter").value = "all";
   renderRuns();
-  empty("研究ランを読み込み中", "");
+  empty(t("Loading studies"), "");
   if (runId) {
     saveRoute(!fromURL);
     void loadStudy();
@@ -232,7 +234,7 @@ function renderRuns() {
     item.append(element("span", "run-goal", title(run.goal)), meta);
     return item;
   });
-  if (!rows.length) rows.push(element("p", "secondary", term ? "一致する研究ランはありません。" : "保存済みの研究ランはありません。"));
+  if (!rows.length) rows.push(element("p", "secondary", term ? t("No matching studies.") : t("No saved studies.")));
   replace($("run-list"), ...rows);
 }
 function summary() {
@@ -242,26 +244,26 @@ function summary() {
   $("current-run-label").textContent = title(run.goal, 64);
   const primary = providers[run.provider] || run.provider;
   const model = run.model ?? run.resolved_models?.[run.provider];
-  $("study-meta").replaceChildren(badge(run.status), element("span", "", run.secondary ? "メイン " + primary : primary),
+  $("study-meta").replaceChildren(badge(run.status), element("span", "", run.secondary ? t("Primary · ") + primary : primary),
     ...(model ? [element("span", "study-id", model)] : []));
   if (run.secondary) {
     const {provider, ratio} = run.secondary;
     const count = attempts.filter(t => t.provider === provider).length;
     const all = attempts.filter(t => t.provider).length;
-    const target = ratio ? "目安 " + Number((100 * ratio).toFixed(2)) + "%" : "戦略相談のみ";
-    const label = ["サブ " + providers[provider], run.secondary.model ?? run.resolved_models?.[provider],
-      all ? `担当 ${count}/${all}件` : null, target].filter(Boolean).join(" · ");
+    const target = ratio ? t("Target ") + Number((100 * ratio).toFixed(2)) + "%" : t("Strategy reviews only");
+    const label = [t("Secondary · ") + providers[provider], run.secondary.model ?? run.resolved_models?.[provider],
+      all ? t("Assigned {0}/{1}", count, all) : null, target].filter(Boolean).join(" · ");
     $("study-meta").append(element("span", "", label));
   }
   const live = attempts.filter((item) => activeStatuses.has(item.status));
-  const stats = [["試行", attempts.length]];
+  const stats = [[t("Trials"), attempts.length]];
   const waiting = live.filter((attempt) => attempt.status === "queued").length;
-  if (live.length > waiting) stats.push(["実行中", live.length - waiting]);
-  if (waiting) stats.push(["待機中", waiting]);
+  if (live.length > waiting) stats.push([t("Running"), live.length - waiting]);
+  if (waiting) stats.push([t("Queued"), waiting]);
   const observed = attempts.filter((item) => observationOutcome(item.observation)).length;
   const reports = attempts.filter((item) => attemptStatus(item) === "reported").length;
-  if (observed) stats.push(["評価結果あり", observed]);
-  if (reports) stats.push(["Executor報告", reports]);
+  if (observed) stats.push([t("Evaluated"), observed]);
+  if (reports) stats.push([t("Executor reports"), reports]);
   $("summary").replaceChildren(...stats.map(([label, value]) => {
     const box = element("div", "stat");
     box.append(element("dt", "", label), element("dd", "", value));
@@ -272,12 +274,12 @@ function summary() {
   if (now.hidden) return;
   const active = element("div", "now-items");
   for (const approval of approvals) active.append(element("span", "meta-inline",
-    `承認・確認待ち · ${approval.role === "executor" ? "Executor" : "Coordinator"} · ${approval.operation}`));
-  if (!active.childNodes.length) active.append(element("span", "", "Coordinatorが作業中"));
+    t("Awaiting approval · {0} · {1}", approval.role === "executor" ? "Executor" : "Coordinator", approval.operation)));
+  if (!active.childNodes.length) active.append(element("span", "", t("Coordinator working")));
   replace(now, active);
 }
 
-const tokenCount = n => n.toLocaleString("ja-JP");
+const tokenCount = n => n.toLocaleString(locale);
 function tokenBreakdown(counts) {
   if (!counts || counts.input_tokens == null) return null;
   const {input_tokens, cache_read_tokens: read, cache_creation_tokens: write, output_tokens: output} = counts;
@@ -289,14 +291,14 @@ function tokenBreakdown(counts) {
 function renderUsage() {
   const {usage, attempts} = state.model;
   if (!usage) {
-    replace($("usage-body"), element("p", "secondary", "この研究にはまだトークンの記録がありません。"));
+    replace($("usage-body"), element("p", "secondary", t("No token usage recorded for this study.")));
     return;
   }
   const scroll = element("div", "usage-scroll");
   const table = element("table");
   scroll.append(table);
   const header = table.createTHead().insertRow();
-  for (const label of ["集計対象", "入力合計", "未キャッシュ", "再利用", "再利用率", "出力"]) {
+  for (const label of [t("Session"), t("Total input"), t("Uncached"), t("Cached"), t("Cache hit rate"), t("Output")]) {
     const th = element("th", "", label);
     th.scope = "col";
     header.append(th);
@@ -310,13 +312,13 @@ function renderUsage() {
     for (const value of tokenBreakdown(counts) ?? Array(5).fill("—")) tr.insertCell().textContent = value;
   }
   const roles = table.createTBody();
-  row(roles, "全体", usage.total);
+  row(roles, t("Total"), usage.total);
   row(roles, "Coordinator", usage.coordinator);
-  row(roles, "Executor 合計", usage.executor);
+  row(roles, t("All Executors"), usage.executor);
   if (state.model.run.secondary) {
     const byProvider = table.createTBody();
     for (const key of [state.model.run.provider, state.model.run.secondary.provider]) {
-      row(byProvider, providers[key] + " 合計", usage.providers?.[key]);
+      row(byProvider, providers[key] + t(" total"), usage.providers?.[key]);
     }
   }
   const trials = table.createTBody();
@@ -328,9 +330,9 @@ function renderUsage() {
     }, "usage-" + trial.id);
     row(trials, link, usage.attempts[trial.id]);
   });
-  const note = element("p", "secondary", "研究用のセッションが報告した分を集計しています。入力合計は未キャッシュ分と再利用分の合計です。記録がない項目は「—」で表示します。");
+  const note = element("p", "secondary", t("Totals cover research sessions only. Input includes both cached and uncached tokens. A dash indicates missing data."));
   const written = usage.total.cache_creation_tokens;
-  if (written) note.append(" 未キャッシュ分にはキャッシュ作成 " + tokenCount(written) + " を含みます。");
+  if (written) note.append(t(" Uncached input includes {0} tokens written to the cache.", tokenCount(written)));
   const old = $("usage-body").querySelector(".usage-scroll");
   const left = old?.scrollLeft ?? 0, top = old?.scrollTop ?? 0;
   replace($("usage-body"), scroll, note);
@@ -410,7 +412,7 @@ function treeLayout(branches, visible, collapsed) {
 }
 
 function branchLabel(branch) {
-  return branch.parent_id ? hypothesisTitle(branch) : branch.problem ? "課題の捉え方" : "研究目標";
+  return branch.parent_id ? hypothesisTitle(branch) : branch.problem ? t("Problem formulation") : t("Research objective");
 }
 
 function treeCard(branch, position, collapsed, filtering) {
@@ -430,7 +432,7 @@ function treeCard(branch, position, collapsed, filtering) {
   else {
     facts.append(badge(branch.phase));
     if (branch.evidence && activeStatuses.has(branch.phase)) {
-      facts.append(element("span", "", branch.evidence.observation ? "評価結果あり" : "報告あり"));
+      facts.append(element("span", "", branch.evidence.observation ? t("Evaluated") : t("Reported")));
     }
   }
   const observation = root ? state.model.run.baseline_observation : branch.evidence?.observation;
@@ -439,24 +441,24 @@ function treeCard(branch, position, collapsed, filtering) {
   const counts = branch.descendants;
   if (branch.kind) {
     const effort = branch.mapRow?.effort;
-    if (branch.replaced) facts.append(element("span", "", "旧方針"));
+    if (branch.replaced) facts.append(element("span", "", t("Superseded")));
     else if (counts.running) facts.append(badge("running"));
     else if (counts.queued) facts.append(badge("queued"));
     extra.textContent = branch.hypothesis;
     if (effort?.attempts) summary.textContent = effortLabel(effort);
     else if (branch.kind === "field") summary.textContent = branch.children.length
-      ? "アプローチ " + branch.children.length + "件 · 未着手" : "アプローチ未整理";
+      ? t("Approaches · {0} pending", branch.children.length) : t("No approaches yet");
     else if (branch.kind === "approach" && !branch.replaced) summary.textContent = branch.children.length
-      ? "仮説 " + branch.children.length + "件 · 未着手" : "仮説未登録";
-    else summary.textContent = "配下 " + counts.size + "件";
+      ? t("Hypotheses · {0} pending", branch.children.length) : t("No hypotheses yet");
+    else summary.textContent = t("Descendants · {0}", counts.size);
     summary.title = summary.textContent;
   } else if (collapsed) {
-    const details = [[counts.running, "実行中"], [counts.queued, "待機中"], [counts.evidence, "観測・報告"], [counts.pending, "未着手"]];
+    const details = [[counts.running, t("Running")], [counts.queued, t("Queued")], [counts.evidence, t("Results and reports")], [counts.pending, t("Pending")]];
     summary.textContent = details.filter(([count]) => count).map(([count, word]) => word + " " + count).join(" · ") ||
-      ("配下 " + counts.size + "件");
+      (t("Descendants · {0}", counts.size));
     summary.title = summary.textContent;
   } else if (branch.trials.length) {
-    summary.textContent = branch.trials.length + " 試行";
+    summary.textContent = t("Trials · {0}", branch.trials.length);
     const active = branch.trials.filter(t => activeStatuses.has(t.status));
     const labels = new Set((active.length ? active : branch.trials).map(t => providers[t.provider]).filter(Boolean));
     if (labels.size) summary.textContent += " · " + [...labels].join(" / ");
@@ -472,7 +474,7 @@ function treeCard(branch, position, collapsed, filtering) {
       renderTree();
     }, "toggle-" + branch.id);
     toggle.setAttribute("aria-expanded", String(!collapsed));
-    toggle.setAttribute("aria-label", (collapsed ? "展開 " : "折りたたむ ") + label + " · " + counts.size + "件");
+    toggle.setAttribute("aria-label", (collapsed ? t("Expand ") : t("Collapse ")) + label + " · " + counts.size + t(" items"));
     tile.append(toggle);
   }
   return tile;
@@ -575,7 +577,7 @@ function renderTree({resetView = false} = {}) {
 function renderLiveBranches(branches) {
   const live = [...branches.values()].filter((branch) => branch.running);
   $("live-picker").hidden = live.length === 0;
-  $("live-label").textContent = "実行中へ · " + live.length;
+  $("live-label").textContent = t("Active trials · ") + live.length;
   replace($("live-menu"), ...live.map((branch) =>
     button(branchLabel(branch), "run-button", () => jumpToLive(branch.id), "jump-" + branch.id)));
 }
@@ -653,13 +655,13 @@ function fold(label, body) {
 }
 function compactReport(label, report) {
   if (!report) return [];
-  if (/^(?:```(?:json)?\s*)?\{/.test(report.trimStart())) return [fold(label + "を見る", report)];
+  if (/^(?:```(?:json)?\s*)?\{/.test(report.trimStart())) return [fold(t("View {0}", label), report)];
   const prose = report.replace(/^\s*#{1,6}[^\S\n]+.*$/gm, "").trim();
-  if (!prose) return [fold(label + "を見る", report)];
+  if (!prose) return [fold(t("View {0}", label), report)];
   if (prose.length <= 300) return [section(label, prose)];
   const first = prose.split(/\n\s*\n/)[0].replace(/\*\*([^*]+)\*\*/g, "$1");
   const preview = first.length > 260 ? first.slice(0, 260) + "…" : first;
-  return [section(label, preview), fold(label + "の全文", report)];
+  return [section(label, preview), fold(t("Full text · {0}", label), report)];
 }
 function referenceGroup(label, ids) {
   if (!ids?.length) return null;
@@ -699,7 +701,7 @@ function attemptStatus(attempt) {
 
 function changeValue(improvement) {
   const value = !Number.isFinite(improvement) ? "—"
-    : improvement === 0 ? "同点" : `${improvement > 0 ? "+" : "−"}${score(Math.abs(improvement))}`;
+    : improvement === 0 ? t("No change") : `${improvement > 0 ? "+" : "−"}${score(Math.abs(improvement))}`;
   const el = element("span", "comparison", value);
   el.dataset.tone = improvement > 0 ? "good" : improvement < 0 ? "error" : "neutral";
   return el;
@@ -708,13 +710,13 @@ function changeValue(improvement) {
 function evidenceLine(observation, report, baseline = false) {
   const line = element("span", "evidence-line");
   const outcome = observationOutcome(observation);
-  const prefix = baseline ? "基準 " : "";
+  const prefix = baseline ? t("Baseline ") : "";
   const labels = Object.entries(checkLabels).flatMap(([key, label]) => {
     const count = Object.values(observation?.checks ?? {}).filter((item) => item.status === key).length;
     return count ? [label + " " + count] : [];
   });
   const metrics = Object.keys(observation?.metrics ?? {}).length;
-  if (metrics) labels.push(metrics + " 指標");
+  if (metrics) labels.push(t("Metrics · {0}", metrics));
   if (labels.length) line.textContent = prefix + labels.join(" · ");
   else if (outcome === "measured") {
     const metric = observation.metric || state.model.run.evaluation?.metric;
@@ -722,7 +724,7 @@ function evidenceLine(observation, report, baseline = false) {
     const improvement = observation.comparisons?.baseline?.improvement;
     if (Number.isFinite(improvement)) {
       const delta = changeValue(improvement);
-      delta.title = "基準からの改善";
+      delta.title = t("Gain over baseline");
       delta.setAttribute("aria-label", delta.title + " " + delta.textContent);
       line.append(delta);
     }
@@ -736,9 +738,9 @@ function evidenceLine(observation, report, baseline = false) {
 
 function attemptList(items) {
   const box = element("section", "detail-section attempt-section");
-  box.append(element("h3", "", "試行結果"));
+  box.append(element("h3", "", t("Trial results")));
   if (!items.length) {
-    box.append(element("p", "secondary", "まだ実行された試行はありません。"));
+    box.append(element("p", "secondary", t("No trials have run yet.")));
     return box;
   }
   const list = element("ul", "attempt-list");
@@ -752,7 +754,7 @@ function attemptList(items) {
       () => openSelection(item.hypothesis_id ?? item.id, item.id), "attempt-" + item.id);
     const phase = attemptStatus(item);
     const result = badge(phase);
-    if (phase === "unchanged") result.title = "保存した成果物は試行の開始時点と同じです";
+    if (phase === "unchanged") result.title = t("The artifact is unchanged from the start of the trial.");
     link.title = item.goal;
     const report = item.status === "completed" ? item.report_sections?.outcome ?? item.report : null;
     content.append(link);
@@ -779,7 +781,7 @@ function recordHeading(text, label, stateCode, action) {
   return header;
 }
 
-function observationDetails(label, observation, reference = null, referenceLabel = "基準") {
+function observationDetails(label, observation, reference = null, referenceLabel = t("Baseline")) {
   const outcome = observationOutcome(observation);
   if (!outcome) return null;
   const box = element("section", "detail-section");
@@ -789,7 +791,7 @@ function observationDetails(label, observation, reference = null, referenceLabel
 
   const metrics = Object.entries(observation.metrics ?? {});
   if (outcome === "measured") {
-    const name = observation.metric || state.model.run.evaluation?.metric || "スコア";
+    const name = observation.metric || state.model.run.evaluation?.metric || t("Score");
     if (!metrics.some(([metric, value]) => metric === name && value === observation.score)) {
       metrics.unshift([name, observation.score]);
     }
@@ -808,8 +810,8 @@ function observationDetails(label, observation, reference = null, referenceLabel
       if (key === "best_at_dispatch" && difference.observation_id &&
           ["baseline", "starting_attempt"].some((ref) =>
             observation.comparisons[ref]?.observation_id === difference.observation_id)) continue;
-      const name = {baseline: "基準からの改善", starting_attempt: "開始候補からの改善",
-                    best_at_dispatch: "試行開始時の最良候補からの改善"}[key] ?? key;
+      const name = {baseline: t("Gain over baseline"), starting_attempt: t("Gain over starting candidate"),
+                    best_at_dispatch: t("Gain over the best candidate at trial start")}[key] ?? key;
       const result = element("dd");
       result.append(changeValue(difference.improvement));
       values.append(element("dt", "", name), result);
@@ -852,11 +854,11 @@ function hypothesisContext(node, attempt) {
   const premise = node?.assumptions || node?.rationale || node?.failure_pattern;
   const lead = premise || original || amended;
   const background = [...new Set([original, node?.rationale, amended].filter(t => t && t !== lead))];
-  return detailGroup("なぜ試すのか",
+  return detailGroup(t("Motivation"),
     lead && element("p", "detail-block", lead),
-    fold("仮説と選んだ理由", background.join("\n\n")),
-    referenceGroup("根拠になった試行", attempt?.based_on ?? node?.based_on),
-    referenceGroup("出発点", attempt?.parent ? [attempt.parent] : []));
+    fold(t("Hypothesis and rationale"), background.join("\n\n")),
+    referenceGroup(t("Supporting trials"), attempt?.based_on ?? node?.based_on),
+    referenceGroup(t("Starting point"), attempt?.parent ? [attempt.parent] : []));
 }
 
 function testPlan(node, attempt) {
@@ -867,24 +869,24 @@ function testPlan(node, attempt) {
   const method = node?.test || node?.implementation_check || intent?.test || attempt?.goal;
   const actual = attempt?.report_sections?.method;
   const conditions = [
-    node?.test && node.implementation_check ? "実装の確認方法\n" + node.implementation_check : null,
-    node?.prediction ? "期待する観測\n" + node.prediction : null,
-    condition?.command ? "評価コマンド\n" + condition.command : null].filter(Boolean).join("\n\n");
-  const specifics = detailGroup("実験計画",
-    actual && method !== actual ? section("当初の検証内容", method) : null,
-    intent ? section("共有した実験計画 · 第" + plan.revision + "版",
+    node?.test && node.implementation_check ? t("Implementation check\n") + node.implementation_check : null,
+    node?.prediction ? t("Expected result\n") + node.prediction : null,
+    condition?.command ? t("Evaluation command\n") + condition.command : null].filter(Boolean).join("\n\n");
+  const specifics = detailGroup(t("Experiment plan"),
+    actual && method !== actual ? section(t("Original test"), method) : null,
+    intent ? section(t("Shared plan · v{0}", plan.revision),
       [intent.question, intent.mechanism, intent.test].filter(Boolean).join("\n")) : null,
-    section("新たに確かめたいこと", intent?.learning),
-    fold("計画の前提・入力・条件", [intent?.assumptions, intent?.inputs, intent?.conditions].filter(Boolean).join("\n")),
-    referenceGroup("計画共有時の類似候補", plan?.compared?.map((other) => other.attempt_id)),
-    section("続行・変更の理由", intent?.rationale),
-    fold("調査した資料と判断への影響", attempt?.report_sections?.sources?.join("\n")),
-    section("予備比較と選び方", attempt?.screening_plan),
-    referenceGroup("比較した仮説", attempt?.compared_with),
-    fold("検証条件の詳細", conditions));
-  return detailGroup(actual ? "何を試したか" : "検証内容",
+    section(t("What this test can tell us"), intent?.learning),
+    fold(t("Assumptions, inputs and conditions"), [intent?.assumptions, intent?.inputs, intent?.conditions].filter(Boolean).join("\n")),
+    referenceGroup(t("Similar plans at submission"), plan?.compared?.map((other) => other.attempt_id)),
+    section(t("Why proceed or revise"), intent?.rationale),
+    fold(t("Sources and their influence"), attempt?.report_sections?.sources?.join("\n")),
+    section(t("Screening and selection"), attempt?.screening_plan),
+    referenceGroup(t("Alternative hypotheses"), attempt?.compared_with),
+    fold(t("Test conditions"), conditions));
+  return detailGroup(actual ? t("What changed") : t("Test procedure"),
     (actual || method) && element("p", "detail-block", actual || method),
-    fold("実験計画と比較条件", specifics));
+    fold(t("Plan and comparison criteria"), specifics));
 }
 
 function attemptResult(attempt) {
@@ -895,64 +897,64 @@ function attemptResult(attempt) {
   const sameContract = !observation?.contract_id || observation.contract_id === baseline?.contract_id;
   const outcome = attempt.status === "completed"
     ? attempt.report_sections?.outcome ?? (!observationOutcome(observation) ? attempt.report : null) : null;
-  const independent = observationDetails("独立評価の結果", observation, control ?? (sameContract ? baseline : null), control ? "対照" : "基準");
-  const comparator = observationDetails("対照の結果", control);
+  const independent = observationDetails(t("Independent evaluation"), observation, control ?? (sameContract ? baseline : null), control ? t("Control") : t("Baseline"));
+  const comparator = observationDetails(t("Control result"), control);
   let details;
   if (independent || comparator) {
     details = element("details", "detail-fold");
-    details.append(element("summary", "", "評価の内訳を見る"), ...[independent, comparator].filter(Boolean));
+    details.append(element("summary", "", t("Evaluation details")), ...[independent, comparator].filter(Boolean));
   }
   const interpretation = attempt.review?.finding || observation?.summary || outcome;
   const finding = interpretation?.split(/\n\s*\n/)[0];
   const advice = (attempt.advice ?? []).map(({proposal, decision}) => {
-    const status = decision ? {pursue: "採用", combine: "他の案と統合", defer: "保留"}[decision.disposition] : "判断待ち";
-    return section("提案 · " + status, decision
-      ? [proposal, "判断　" + decision.choose, "理由　" + decision.reason].join("\n") : proposal);
+    const status = decision ? {pursue: t("Adopted"), combine: t("Combined with another proposal"), defer: t("Deferred")}[decision.disposition] : t("Awaiting decision");
+    return section(t("Proposal · ") + status, decision
+      ? [proposal, t("Decision — ") + decision.choose, t("Rationale — ") + decision.reason].join("\n") : proposal);
   });
   return [
     finding && element("p", "detail-block reading-lead", finding),
     details ? evidenceLine(observation) : null,
-    section("エラー", observation?.error ?? attempt.failure?.error ?? attempt.error, "detail-block error-text"),
-    section("保存できず残した作業コピー", attempt.retained_workspace),
-    section("どこまで言えるか", attempt.review?.doubt ?? attempt.report_sections?.limitations),
-    section("次に確かめたいこと", attempt.review?.next_action ?? attempt.report_sections?.next_check),
+    section(t("Error"), observation?.error ?? attempt.failure?.error ?? attempt.error, "detail-block error-text"),
+    section(t("Workspace retained after save failure"), attempt.retained_workspace),
+    section(t("Limitations"), attempt.review?.doubt ?? attempt.report_sections?.limitations),
+    section(t("Next question"), attempt.review?.next_action ?? attempt.report_sections?.next_check),
     ...advice,
     details,
-    interpretation !== finding && interpretation !== outcome && fold("詳しい解釈", interpretation),
-    outcome !== finding && fold("Executorが報告した結果", outcome),
-    fold("予備比較の結果", attempt.report_sections?.screening_results),
+    interpretation !== finding && interpretation !== outcome && fold(t("Interpretation"), interpretation),
+    outcome !== finding && fold(t("Executor findings"), outcome),
+    fold(t("Screening results"), attempt.report_sections?.screening_results),
   ];
 }
 
 function workDetails(node, attempt) {
   const actions = element("div", "work-actions");
   if (attempt.session_id || attempt.report || ["running", "interrupted", "failed", "completed"].includes(attempt.status)) {
-    actions.append(button("作業ログを見る", "outline-button", () => openSelection(node.id, attempt.id, {tab: "activity"}), "open-activity"));
+    actions.append(button(t("View log"), "outline-button", () => openSelection(node.id, attempt.id, {tab: "activity"}), "open-activity"));
   }
   if (attempt.artifact) {
-    actions.append(button("コード差分を見る", "outline-button", () => openSelection(node.id, attempt.id, {tab: "diff"}), "open-diff"));
+    actions.append(button(t("View diff"), "outline-button", () => openSelection(node.id, attempt.id, {tab: "diff"}), "open-diff"));
   }
   const work = attempt.report_sections?.work;
   const legacyReport = !attempt.report_sections &&
     (attempt.status !== "completed" || observationOutcome(attempt.observation)) ? attempt.report : null;
-  const reportLabel = attempt.status === "completed" ? "Executorの報告" : "Executorの途中経過";
+  const reportLabel = attempt.status === "completed" ? t("Executor report") : t("Executor progress");
   return [
     attempt.provider ? element("div", "secondary", executorLabel(attempt)) : null,
     actions.childElementCount ? actions : null,
-    fold("変更内容と実行したコマンド", work),
+    fold(t("Changes and commands"), work),
     ...compactReport(reportLabel, legacyReport),
-    fold("Executorへの指示", attempt.goal),
-    fold("Executorの最終出力", attempt.report),
-    fold("コードのGit履歴", attempt.git_commit
-      ? [attempt.git_base && "出発点  " + attempt.git_base, "成果物  " + attempt.git_commit].filter(Boolean).join("\n")
+    fold(t("Executor instructions"), attempt.goal),
+    fold(t("Final Executor output"), attempt.report),
+    fold(t("Git history"), attempt.git_commit
+      ? [attempt.git_base && t("Base  ") + attempt.git_base, t("Artifact  ") + attempt.git_commit].filter(Boolean).join("\n")
       : null),
   ];
 }
 
 function effortLabel(effort) {
-  if (!effort?.attempts) return "未着手";
-  return [["試行", effort.attempts], ["評価", effort.evaluated], ["報告", effort.reports],
-          ["進行中", effort.in_flight], ["再利用", effort.reused], ["未確定", effort.unresolved]]
+  if (!effort?.attempts) return t("Pending");
+  return [[t("Trials"), effort.attempts], [t("Evaluated trials"), effort.evaluated], [t("Reports"), effort.reports],
+          [t("In progress"), effort.in_flight], [t("Cached"), effort.reused], [t("Unresolved"), effort.unresolved]]
     .filter(([, n]) => n).map(([label, n]) => label + " " + n).join(" · ");
 }
 
@@ -968,63 +970,63 @@ function mapField(field, strategy) {
       element("span", "secondary", effortLabel(row.effort)));
     box.append(line);
   }
-  if (!approaches.length) box.append(element("p", "secondary", field.open_question || "アプローチ未整理"));
+  if (!approaches.length) box.append(element("p", "secondary", field.open_question || t("No approaches yet")));
   return box;
 }
 
 function decisionText(strategy, row) {
   return strategy.decisions.filter((d) => d.direction === row.id).map((d) =>
-    (d.disposition === "defer" ? "保留　" : "方針　") + d.choose + "\n理由　" + d.reason +
-    (d.alternative ? "\n対案　" + d.alternative : "") + (d.reconsider_when ? "\n見直す条件　" + d.reconsider_when : "")).join("\n\n");
+    (d.disposition === "defer" ? t("Deferred — ") : t("Strategy — ")) + d.choose + t("\nRationale — ") + d.reason +
+    (d.alternative ? t("\nAlternative — ") + d.alternative : "") + (d.reconsider_when ? t("\nRevisit when — ") + d.reconsider_when : "")).join("\n\n");
 }
 
 function strategyDetails(strategy) {
   if (!strategy) return null;
-  return detailGroup("解法の地図",
-    section("課題の捉え方", strategy.problem),
+  return detailGroup(t("Solution map"),
+    section(t("Problem formulation"), strategy.problem),
     ...(strategy.fields ?? []).map((field) => mapField(field, strategy)),
     ...strategy.directions.filter((row) => !row.approach).map((row) => fold(row.question,
       [row.assumption, effortLabel(row.effort), decisionText(strategy, row)].filter(Boolean).join("\n\n"))),
-    ...strategy.unconsidered.map((p) => referenceGroup("未検討の提案 · " + p.proposal, [p.attempt_id])),
-    referenceGroup("再検討に使える新しい結果", strategy.decisions.flatMap((d) => d.new_results)));
+    ...strategy.unconsidered.map((p) => referenceGroup(t("Open proposal · ") + p.proposal, [p.attempt_id])),
+    referenceGroup(t("New evidence to consider"), strategy.decisions.flatMap((d) => d.new_results)));
 }
 
 function nodeDetails(node) {
   const {run, attempts, stagnation, final} = state.model;
   const synthesis = node.knowledge?.synthesis;
   const notes = [
-    section("優先度を下げた理由", node.deferred?.reason),
-    referenceGroup("優先度の根拠", node.deferred?.evidence),
+    section(t("Why priority decreased"), node.deferred?.reason),
+    referenceGroup(t("Basis for priority"), node.deferred?.evidence),
     ...stagnation.filter((row) => row.branch_id === node.id).flatMap((notice) => [
-      section("停滞を検知", notice.family), referenceGroup("通知の根拠", notice.evidence?.map((item) => item.attempt_id)),
+      section(t("Stagnation detected"), notice.family), referenceGroup(t("Supporting evidence"), notice.evidence?.map((item) => item.attempt_id)),
     ]),
   ];
   if (!node.parent_id) {
     const conclusion = run.conclusion ?? run.conclusion_proposal ?? run.checkpoint;
-    const summaryLabel = run.conclusion ? "結論" : run.conclusion_proposal ? "完了提案" : "途中経過";
+    const summaryLabel = run.conclusion ? t("Conclusion") : run.conclusion_proposal ? t("Proposed conclusion") : t("Checkpoint");
     const progress = state.model.exploration?.progress;
     return [
-      recordHeading("研究概要"),
+      recordHeading(t("Study summary")),
       strategyDetails(state.model.strategy),
-      detailGroup("前提", fold("研究の依頼", run.user_request || run.goal),
-        observationDetails("基準の結果", run.baseline_observation),
-        section("基準の評価エラー", run.baseline_observation?.error, "detail-block error-text")),
+      detailGroup(t("Assumptions"), fold(t("Research request"), run.user_request || run.goal),
+        observationDetails(t("Baseline result"), run.baseline_observation),
+        section(t("Baseline evaluation error"), run.baseline_observation?.error, "detail-block error-text")),
       testPlan(null, null),
-      detailGroup("結果", ...compactReport(summaryLabel, conclusion?.report),
+      detailGroup(t("Results"), ...compactReport(summaryLabel, conclusion?.report),
         progress?.best.attempt_id ? referenceGroup(
-          "開発評価の最良候補 · " + score(progress.best.score), [progress.best.attempt_id]) : null,
-        progress?.improved_at.length ? section("最良値を更新したタイミング（完了順）",
-          progress.improved_at.map((value) => value + "試行目").join("、")) : null,
-        referenceGroup("根拠になった試行", conclusion?.evidence),
+          t("Best development candidate · ") + score(progress.best.score), [progress.best.attempt_id]) : null,
+        progress?.improved_at.length ? section(t("New best results by completion order"),
+          progress.improved_at.map((value) => t("Trial {0}", value)).join(t(", "))) : null,
+        referenceGroup(t("Supporting trials"), conclusion?.evidence),
         ...synthesisDetails(synthesis),
-        referenceGroup("要約の根拠", synthesis?.evidence),
-        ...compactReport("Coordinatorの報告", !conclusion && run.report),
-        section("研究エラー", run.error, "detail-block error-text"),
-        final.status ? section("保持セットの評価", [status(final.status),
-          final.candidate_result ? `基準 ${score(final.baseline_result?.score)}  /  候補 ${score(final.candidate_result.score)}` : null,
+        referenceGroup(t("Summary evidence"), synthesis?.evidence),
+        ...compactReport(t("Coordinator report"), !conclusion && run.report),
+        section(t("Study error"), run.error, "detail-block error-text"),
+        final.status ? section(t("Holdout evaluation"), [status(final.status),
+          final.candidate_result ? t("Baseline {0}  /  Candidate {1}", score(final.baseline_result?.score), score(final.candidate_result.score)) : null,
         ].filter(Boolean).join("\n")) : null,
-        referenceGroup("保持評価の候補", final.attempt_id ? [final.attempt_id] : []), ...notes),
-      detailGroup("実際の作業", attemptList(attempts)),
+        referenceGroup(t("Holdout candidate"), final.attempt_id ? [final.attempt_id] : []), ...notes),
+      detailGroup(t("Execution"), attemptList(attempts)),
     ].filter(Boolean);
   }
   if (node.kind) {
@@ -1033,18 +1035,18 @@ function nodeDetails(node) {
     const row = strategy.directions.find((d) => d.branch_id === node.id);
     const data = field ?? row;
     return [
-      recordHeading(node.title, status(node.kind) + (node.replaced ? " · 旧方針" : "")),
+      recordHeading(node.title, status(node.kind) + (node.replaced ? t(" · Superseded") : "")),
       ...synthesisDetails(synthesis),
-      detailGroup(field ? "課題との関係" : row ? "解法の原理" : "概要",
+      detailGroup(field ? t("Relevance") : row ? t("Method") : t("Overview"),
         element("p", "detail-block", node.hypothesis),
-        section("取り組み方・工夫", row?.approach?.practices.map((p) => "・" + p).join("\n")),
-        section("今回の問い", row?.question), section("成立条件", row?.assumption),
-        section("未解決の問い", field?.open_question), fold("参照した資料", data?.sources?.join("\n"))),
-      detailGroup("探索状況", data && element("p", "secondary", effortLabel(data.effort)),
-        referenceGroup(field ? "アプローチ" : "配下の仮説・調査", node.children),
-        row && fold("選択理由と見直す条件", decisionText(strategy, row)),
-        referenceGroup("まとめの根拠", synthesis?.evidence),
-        referenceGroup("関連する試行", row?.related_attempts), ...notes),
+        section(t("Techniques"), row?.approach?.practices.map((p) => "・" + p).join("\n")),
+        section(t("Research question"), row?.question), section(t("Conditions"), row?.assumption),
+        section(t("Open question"), field?.open_question), fold(t("Sources"), data?.sources?.join("\n"))),
+      detailGroup(t("Progress"), data && element("p", "secondary", effortLabel(data.effort)),
+        referenceGroup(field ? t("Approach") : t("Hypotheses and investigations"), node.children),
+        row && fold(t("Rationale and conditions for review"), decisionText(strategy, row)),
+        referenceGroup(t("Basis for findings"), synthesis?.evidence),
+        referenceGroup(t("Related trials"), row?.related_attempts), ...notes),
     ].filter(Boolean);
   }
   const trials = attempts.filter((item) => node.attempt_ids.includes(item.id));
@@ -1056,19 +1058,19 @@ function nodeDetails(node) {
   const work = active ?? latest;
   const phase = work ? attemptStatus(work) : node.status;
   return [
-    recordHeading(hypothesisTitle(node), "仮説", phase),
-    node.origin_id && node.origin_id !== node.parent_id ? referenceGroup("発想の起点", [node.origin_id]) : null,
+    recordHeading(hypothesisTitle(node), t("Hypothesis"), phase),
+    node.origin_id && node.origin_id !== node.parent_id ? referenceGroup(t("Origin"), [node.origin_id]) : null,
     hypothesisContext(node, work),
     testPlan(node, work),
-    detailGroup("結果", ...compactReport("枝のまとめ", synthesis?.summary),
-      referenceGroup("まとめの根拠", synthesis?.evidence),
-      latest ? (trials.length > 1 ? element("p", "secondary", "直近の結果 · " + attemptTitle(latest)) : null) :
-        element("p", "secondary", active ? "結果の記録待ち" : "まだ試行結果はありません"),
-      ...(latest && !results.length ? [element("p", "secondary", "記録された結果はありません")] : results),
-      section("次に確かめる点", synthesis?.open_question), ...notes),
-    detailGroup("実際の作業", ...(work ? workDetails(node, work) : []), attemptList(trials),
-      node.branch_history?.length > 1 ? fold("枝の変更履歴", node.branch_history.map((entry) =>
-        (entry.action === "reopen" ? "優先度を再検討" : "優先度を下げた記録") + " · " + entry.reason).join("\n")) : null),
+    detailGroup(t("Results"), ...compactReport(t("Branch summary"), synthesis?.summary),
+      referenceGroup(t("Basis for findings"), synthesis?.evidence),
+      latest ? (trials.length > 1 ? element("p", "secondary", t("Latest result · ") + attemptTitle(latest)) : null) :
+        element("p", "secondary", active ? t("Waiting for results") : t("No trial results yet")),
+      ...(latest && !results.length ? [element("p", "secondary", t("No results recorded"))] : results),
+      section(t("Next check"), synthesis?.open_question), ...notes),
+    detailGroup(t("Execution"), ...(work ? workDetails(node, work) : []), attemptList(trials),
+      node.branch_history?.length > 1 ? fold(t("Branch history"), node.branch_history.map((entry) =>
+        (entry.action === "reopen" ? t("Priority reconsidered") : t("Priority lowered")) + " · " + entry.reason).join("\n")) : null),
   ].filter(Boolean);
 }
 
@@ -1076,10 +1078,10 @@ function synthesisDetails(synthesis) {
   if (!synthesis) return [];
   const lead = synthesis.takeaway || synthesis.latest_addition;
   return [
-    synthesis.has_new_observations && element("p", "wiki-warning", "このまとめの後に根拠が更新されています。"),
-    section(synthesis.latest_addition ? "直近の追記" : "現在の見立て", lead || synthesis.summary, "detail-block reading-lead"),
-    section("次に確かめる点", synthesis.open_question),
-    lead && lead !== synthesis.summary && fold("まとめの全文", synthesis.summary),
+    synthesis.has_new_observations && element("p", "wiki-warning", t("The supporting evidence has changed since this summary.")),
+    section(synthesis.latest_addition ? t("Latest update") : t("Current assessment"), lead || synthesis.summary, "detail-block reading-lead"),
+    section(t("Next check"), synthesis.open_question),
+    lead && lead !== synthesis.summary && fold(t("Full summary"), synthesis.summary),
   ].filter(Boolean);
 }
 
@@ -1087,12 +1089,12 @@ function attemptDetails(node, attempt) {
   const result = attemptResult(attempt).filter(Boolean);
   const pending = activeStatuses.has(attempt.status);
   return [
-    recordHeading(attemptTitle(attempt), attempt.routing_reason === "strategy_review" ? "戦略相談" : "試行", attemptStatus(attempt)),
+    recordHeading(attemptTitle(attempt), attempt.routing_reason === "strategy_review" ? t("Strategy review") : t("Trials"), attemptStatus(attempt)),
     hypothesisContext(node, attempt),
     testPlan(node, attempt),
-    detailGroup("結果", ...(result.length ? result :
-      [element("p", "secondary", pending ? "結果の記録待ち" : "記録された結果はありません")])),
-    detailGroup("実際の作業", ...workDetails(node, attempt)),
+    detailGroup(t("Results"), ...(result.length ? result :
+      [element("p", "secondary", pending ? t("Waiting for results") : t("No results recorded"))])),
+    detailGroup(t("Execution"), ...workDetails(node, attempt)),
   ].filter(Boolean);
 }
 
@@ -1100,14 +1102,14 @@ function renderBreadcrumbs(node, attempt) {
   const bar = $("breadcrumbs");
   const crumbs = [];
   if (node?.parent_id || attempt) {
-    crumbs.push(button("研究概要", "text-link", () => openSelection(state.runId), "crumb-overview"));
+    crumbs.push(button(t("Study summary"), "text-link", () => openSelection(state.runId), "crumb-overview"));
     if (node?.parent_id && attempt) {
       const name = hypothesisTitle(node);
       crumbs.push(element("span", "trail-separator", "/"));
       crumbs.push(button(name, "text-link", () => openSelection(node.id), "crumb-hypothesis"));
     }
     crumbs.push(element("span", "trail-separator", "/"),
-      element("span", "", attempt ? "試行の詳細" : node?.kind ? status(node.kind) : "仮説の詳細"));
+      element("span", "", attempt ? t("Trial details") : node?.kind ? status(node.kind) : t("Hypothesis details")));
   }
   replace(bar, ...crumbs);
   bar.hidden = crumbs.length === 0;
@@ -1173,15 +1175,15 @@ function selectTrail(trail) {
 }
 
 function renderActivity(entries) {
-  const toolLabels = {commandExecution: "シェル", Bash: "シェル", fileChange: "ファイル変更",
-                      mcpToolCall: "MCPツール", webSearch: "ウェブ検索", dynamicToolCall: "ツール"};
+  const toolLabels = {commandExecution: t("Shell"), Bash: t("Shell"), fileChange: t("File change"),
+                      mcpToolCall: t("MCP tool"), webSearch: t("Web search"), dynamicToolCall: t("Tool")};
   const rows = entries.map((entry) => {
     const row = element("li", "activity-row");
-    const tool = toolLabels[entry.name] ?? entry.name ?? "ツール";
-    const heading = {message: "Executorのメッセージ", saved_report: "保存済みのExecutor出力", tool_start: tool + "を開始",
-                     tool_result: tool + "の結果", progress: tool}[entry.kind] ?? tool;
-    const suffix = typeof entry.exit_code === "number" ? " · 終了コード " + entry.exit_code
-      : entry.status === "failed" ? " · 失敗" : "";
+    const tool = toolLabels[entry.name] ?? entry.name ?? t("Tool");
+    const heading = {message: t("Executor message"), saved_report: t("Saved Executor output"), tool_start: tool + t(" started"),
+                     tool_result: tool + t(" result"), progress: tool}[entry.kind] ?? tool;
+    const suffix = typeof entry.exit_code === "number" ? t(" · Exit code ") + entry.exit_code
+      : entry.status === "failed" ? t(" · Failed") : "";
     const output = [entry.command ? "$ " + entry.command : null, entry.text].filter(Boolean).join("\n\n");
     if (!output) {
       row.textContent = heading + suffix;
@@ -1191,7 +1193,7 @@ function renderActivity(entries) {
       label.dataset.foldKey = String(entry.seq);
       label.dataset.focusKey = "activity-" + entry.seq;
       disclosure.append(label, element("pre", "activity-output", output));
-      if (entry.truncated) disclosure.append(element("p", "secondary", "長い出力は先頭部分を表示しています。"));
+      if (entry.truncated) disclosure.append(element("p", "secondary", t("Long output truncated.")));
       row.append(disclosure);
     }
     return row;
@@ -1205,7 +1207,7 @@ async function loadActivity(older = false) {
   if (state.tab !== "activity" || !attemptId) return;
   if (activityView?.key !== key) {
     activityView = {key, entries: [], before: null, source: null, older: false, loading: false};
-    $("activity-status").textContent = "作業ログを読み込み中…";
+    $("activity-status").textContent = t("Loading log…");
     $("older-activity").hidden = true;
     replace($("activity-entries"));
   }
@@ -1218,7 +1220,7 @@ async function loadActivity(older = false) {
   try {
     const query = older ? "?before=" + view.before : "";
     const response = await fetch(apiPath() + "/attempts/" + encodeURIComponent(attemptId) + "/activity" + query);
-    if (!response.ok) throw new Error("作業ログを読み込めませんでした。");
+    if (!response.ok) throw new Error(t("Could not load the activity log."));
     const data = await response.json();
     if (!isCurrent()) return;
     const sameSource = view.source === data.source;
@@ -1233,9 +1235,9 @@ async function loadActivity(older = false) {
     Object.assign(view, {entries, revision, source: data.source, older: sameSource && (older || view.older)});
     $("older-activity").hidden = view.before === null;
     $("activity-status").textContent = data.source === "progress" && entries.length
-      ? "この試行にはツール操作の履歴が残っています。"
-      : entries.length ? "" : report ? "保存されているExecutorの出力を表示しています。" :
-        currentAttempt()?.status === "running" ? "作業ログを待っています。" : "この試行には保存済みの作業ログがありません。";
+      ? t("Tool calls are available for this trial.")
+      : entries.length ? "" : report ? t("Showing saved Executor output.") :
+        currentAttempt()?.status === "running" ? t("Waiting for activity.") : t("No activity recorded for this trial.");
   } catch (error) {
     if (isCurrent()) $("activity-status").textContent = error.message;
   } finally {
@@ -1254,7 +1256,7 @@ async function loadDiff(attempt) {
   if (patch.dataset.key === key || patch.dataset.pending === key) return;
   patch.dataset.pending = key;
   delete patch.dataset.key;
-  patch.textContent = "差分を読み込み中…";
+  patch.textContent = t("Loading diff…");
   try {
     let data = state.diffCache.get(key);
     if (!data) {
@@ -1275,7 +1277,7 @@ async function loadDiff(attempt) {
     patch.scrollTop = 0;
   } catch (error) {
     if (isCurrent()) {
-      patch.textContent = error.message || "差分を読み込めませんでした。";
+      patch.textContent = error.message || t("Could not load the diff.");
     }
   } finally {
     if (patch.dataset.pending === key) delete patch.dataset.pending;
@@ -1300,12 +1302,12 @@ function renderHistory(error = "") {
       () => openSelection(attempt.hypothesis_id ?? attempt.id, attempt.id), "event-" + event.seq));
     else if (node && node.id !== state.runId) info.append(button(hypothesisTitle(node), "text-link",
       () => openSelection(node.id), "event-" + event.seq));
-    else if (data.attempt_ids?.length) info.append(element("span", "secondary", `${data.attempt_ids.length} 件の試行`));
+    else if (data.attempt_ids?.length) info.append(element("span", "secondary", t("Trials · {0}", data.attempt_ids.length)));
     if (info.hasChildNodes()) content.append(info);
     row.append(content);
     return row;
   });
-  if (!rows.length || error) rows.push(element("li", "secondary", error || (state.historyLoading ? "履歴を読み込み中…" : "イベントはまだありません。")));
+  if (!rows.length || error) rows.push(element("li", "secondary", error || (state.historyLoading ? t("Loading history…") : t("No events yet."))));
   replace($("event-list"), ...rows);
   $("older").hidden = state.before === null;
   $("older").disabled = state.historyLoading;
@@ -1329,7 +1331,7 @@ async function loadHistory(older = false) {
     if (older || !state.older) state.before = data.before;
     state.older ||= older;
   } catch (error) {
-    errorMessage = error.message || "履歴を読み込めませんでした。";
+    errorMessage = error.message || t("Could not load history.");
   } finally {
     if (id === state.historyRequest) {
       state.historyLoading = false;
@@ -1366,30 +1368,30 @@ async function loadStudy() {
     updateStudy(firstView);
   } catch (error) {
     if (request !== state.snapshotRequest) return;
-    if (!state.model) empty("研究ランを表示できません", error.message);
-    reportConnection("読み込みエラー", true);
+    if (!state.model) empty(t("Cannot display this study"), error.message);
+    reportConnection(t("Loading error"), true);
   }
 }
 async function refresh() {
   try {
     const response = await fetch("/api/studies", {cache: "no-store"});
-    if (!response.ok) throw new Error("研究ランを読み込めませんでした。");
+    if (!response.ok) throw new Error(t("Could not load studies."));
     const data = await response.json();
     $("project-name").textContent = data.project;
     const changed = JSON.stringify(state.runs) !== JSON.stringify(data.studies);
     state.runs = data.studies;
     if (changed || !$("run-list").childNodes.length) renderRuns();
-    reportConnection("自動更新");
+    reportConnection(t("Live"));
     if (!state.runId) {
       const first = state.runs.find((item) => activeStatuses.has(item.status)) ?? state.runs[0];
       if (first) selectRun(first.id, {fromURL: true});
-      else empty("研究ランがまだありません", "Eeveeの会話から研究を始めると、ここに表示されます。");
+      else empty(t("No studies yet"), t("Start a study in your Eevee session to see it here."));
     } else {
       await loadStudy();
     }
   } catch (error) {
-    reportConnection("接続を再試行中", true);
-    if (!state.model) empty("研究ランを表示できません", error.message);
+    reportConnection(t("Reconnecting"), true);
+    if (!state.model) empty(t("Cannot display this study"), error.message);
   }
 }
 let timer;

@@ -1,8 +1,10 @@
 """Read the research ledger for the local browser without opening a writer."""
 
 import json
+import re
 from contextlib import closing, contextmanager
 from hashlib import sha256
+from html import escape
 from importlib.resources import files
 from pathlib import Path
 
@@ -14,6 +16,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ..evaluation.artifacts import Snapshots
+from ..language import DEFAULT_LANGUAGE, validate_language
 from ..research.overlap import exploration_counts
 from ..research.stagnation import candidates
 from ..research.store import RunStore
@@ -26,6 +29,7 @@ from ..research.tree import HypothesisTree, measured_change, observed_result, re
 
 
 ASSETS = {"/": ("index.html", "text/html"), "/viewer.css": ("viewer.css", "text/css"),
+          "/i18n.js": ("i18n.js", "text/javascript"), "/ja.json": ("ja.json", "application/json"),
           "/wiki.js": ("wiki.js", "text/javascript"),
           "/viewer.js": ("viewer.js", "text/javascript")}
 HEADERS = {
@@ -64,7 +68,7 @@ def before_cursor(request):
             return cursor
     except ValueError:
         pass
-    raise HTTPException(400, "履歴の位置が無効です。")
+    raise HTTPException(400, "Invalid history cursor.")
 
 
 def attempt_view(attempt, decisions=None):
@@ -82,15 +86,25 @@ def attempt_view(attempt, decisions=None):
     return view | {"recovery": recovery_status(attempt), "validated": validated}
 
 
-def create_app(project: Path):
+def create_app(project: Path, *, language=DEFAULT_LANGUAGE):
     directory = project / ".eevee/service"
     database = directory / "runs.sqlite3"
     artifacts = Snapshots(directory / "artifacts")
     static = files(__package__) / "static"
+    validate_language(language)
+    messages = json.loads((static / "ja.json").read_text(encoding="utf-8")) if language == "ja" else {}
+
+    def label(match):
+        key = match[1]
+        return language if key == "language" else escape(messages.get(key, key))
+
+    # Only localize the bundled UI. Study data and logs are displayed verbatim.
+    home = re.sub(r"{{([^{}]+)}}", label, (static / "index.html").read_text(encoding="utf-8"))
 
     def asset(request):
         name, media_type = ASSETS[request.url.path]
-        return Response((static / name).read_bytes(), media_type=media_type, headers=HEADERS)
+        content = home if name == "index.html" else (static / name).read_bytes()
+        return Response(content, media_type=media_type, headers=HEADERS)
 
     def studies(_request):
         with ledger(database) as store:
@@ -122,7 +136,7 @@ def create_app(project: Path):
             decisions = {key: fields(d, "choose", "disposition", "reason")
                          for d in tree.solution_map.decisions.values() for key in d.get("proposals", [])}
             view = {
-                "run": fields(run, "id", "goal", "user_request", "status", "provider", "model", "evaluation",
+                "run": fields(run, "id", "language", "goal", "user_request", "status", "provider", "model", "evaluation",
                               "secondary", "resolved_models",
                               "baseline_observation", "conclusion", "conclusion_proposal", "checkpoint", "report", "error"),
                 "hypotheses": tree.view(), "attempts": [attempt_view(item, decisions) for item in tree.attempts],
@@ -140,7 +154,7 @@ def create_app(project: Path):
             tree = HypothesisTree(store, run)
             data = wiki(tree, Strategy(tree).view(all_related=True), target, history=True)
             if "page" not in data:
-                raise HTTPException(404, "ページが見つかりません。")
+                raise HTTPException(404, "Page not found.")
             return JSONResponse(data["page"], headers=HEADERS)
 
     def revisions(request):
@@ -148,7 +162,7 @@ def create_app(project: Path):
         with read_study(database, run_id) as (store, run):
             tree = HypothesisTree(store, run)
             if key not in tree.by_attempt:
-                raise HTTPException(404, "試行が見つかりません。")
+                raise HTTPException(404, "Trial not found.")
             item = tree.by_attempt[key]
             old = evidence.history(store, item)
             reviews = old["review_history"]
@@ -181,7 +195,7 @@ def create_app(project: Path):
         with read_study(database, run_id) as (store, _):
             attempt = store.get("attempt", attempt_id)
             if attempt is None or attempt["run_id"] != run_id:
-                raise HTTPException(404, "試行が見つかりません。")
+                raise HTTPException(404, "Trial not found.")
             db = store.db
             has_table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempt_activity'").fetchone()
             native = has_table and db.execute("SELECT 1 FROM attempt_activity WHERE attempt_id=? LIMIT 1",
@@ -207,23 +221,24 @@ def create_app(project: Path):
         run_id, attempt_id = (request.path_params[name] for name in ("run_id", "attempt_id"))
         against = request.query_params.get("against", "parent")
         if against not in ("parent", "baseline"):
-            raise HTTPException(400, "比較元が無効です。")
+            raise HTTPException(400, "Invalid comparison base.")
         with read_study(database, run_id) as (store, run):
             attempt = store.get("attempt", attempt_id)
             if attempt is None or attempt["run_id"] != run_id:
-                raise HTTPException(404, "試行が見つかりません。")
+                raise HTTPException(404, "Trial not found.")
             source = attempt.get("base") if against == "parent" else run.get("baseline")
             candidate = attempt.get("artifact")
         if not source or not candidate:
-            raise HTTPException(404, "比較できる成果物がまだありません。")
+            raise HTTPException(404, "No artifacts to compare yet.")
         try:
             patch = artifacts.diff(source, candidate)
         except (OSError, ValueError, KeyError):
-            raise HTTPException(404, "保存済みの成果物を読み込めませんでした。") from None
+            raise HTTPException(404, "Could not read the saved artifact.") from None
         return JSONResponse({"diff": patch}, headers=HEADERS)
 
     async def error(_request, exc):
-        return JSONResponse({"error": exc.detail}, status_code=exc.status_code, headers=HEADERS | (exc.headers or {}))
+        return JSONResponse({"error": messages.get(exc.detail, exc.detail)}, status_code=exc.status_code,
+                            headers=HEADERS | (exc.headers or {}))
 
     return Starlette(
         routes=[*(Route(path, asset) for path in ASSETS),
@@ -243,5 +258,5 @@ def read_study(database, run_id):
     with ledger(database) as store:
         run = store.get("run", run_id) if store else None
         if run is None:
-            raise HTTPException(404, "研究が見つかりません。")
+            raise HTTPException(404, "Study not found.")
         yield store, run

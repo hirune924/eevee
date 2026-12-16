@@ -1,3 +1,5 @@
+import json
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -17,21 +19,41 @@ class ViewerTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(folder.cleanup)
         return Path(folder.name)
 
-    def client(self, project):
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(project)),
+    def client(self, project, **options):
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(project, **options)),
                                  base_url="http://127.0.0.1")
 
     async def test_empty_view_does_not_create_research_state_and_rejects_nonlocal_host(self):
         project = self.project()
         async with self.client(project) as client:
             home = await client.get("/")
-            self.assertIn("研究ビューアー", home.text)
+            self.assertIn("Eevee Research Viewer", home.text)
+            self.assertIn('lang="en"', home.text)
+            self.assertNotIn("{{", home.text)
+            self.assertNotRegex(home.text, "[ぁ-んァ-ン一-龯]")
             self.assertIn("frame-ancestors 'none'", home.headers["content-security-policy"])
             self.assertEqual((await client.get("/viewer.js")).status_code, 200)
             self.assertEqual((await client.get("/api/studies")).json()["studies"], [])
             self.assertEqual((await client.get("/api/studies/absent")).status_code, 404)
             self.assertEqual((await client.get("/api/studies", headers={"Host": "example.test"})).status_code, 400)
         self.assertFalse((project / ".eevee").exists())
+
+    async def test_japanese_viewer_translates_static_labels_and_errors(self):
+        async with self.client(self.project(), language="ja") as client:
+            home = (await client.get("/")).text
+            self.assertIn('lang="ja"', home)
+            self.assertIn("Eevee 研究ビューアー", home)
+            self.assertIn("仮説木", home)
+            self.assertNotIn("{{", home)
+            self.assertIn("見つかりません", (await client.get("/api/studies/absent")).json()["error"])
+            catalog = (await client.get("/ja.json")).json()
+            for path in ("/viewer.js", "/wiki.js"):
+                source = (await client.get(path)).text
+                keys = re.findall(r'\bt\(("(?:[^"\\]|\\.)*")', source)
+                self.assertTrue(keys)
+                self.assertFalse({json.loads(k) for k in keys} - catalog.keys())
+            for key, message in catalog.items():
+                self.assertCountEqual(re.findall(r"\{\d+\}", key), re.findall(r"\{\d+\}", message))
 
     async def test_view_updates_while_writer_is_open_and_reads_saved_diff(self):
         project = self.project()

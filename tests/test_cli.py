@@ -10,7 +10,7 @@ class StartupTests(unittest.TestCase):
         project = Path.cwd().resolve()
         connection = MagicMock()
         client = connection.__enter__.return_value
-        client.post.return_value.json.return_value = {"channel": "interface"}
+        client.post.side_effect = lambda url, json: MagicMock(json=lambda: {"channel": "interface", **json})
 
         with (
             patch("eevee.cli.sys.stdin.isatty", return_value=False),
@@ -24,7 +24,8 @@ class StartupTests(unittest.TestCase):
         ):
             self.assertEqual(main([]), 0)
             service.assert_called_once_with(project)
-            client.post.assert_called_once_with("/v1/channels", json={"provider": "codex", "model": None})
+            defaults = {"provider": "codex", "model": None, "language": "en"}
+            client.post.assert_called_once_with("/v1/channels", json=defaults)
             default_launch = launch.call_args
             self.assertEqual(default_launch.args[0], "/test/codex")
             self.assertIn('approvals_reviewer="auto_review"', default_launch.args[1])
@@ -33,10 +34,15 @@ class StartupTests(unittest.TestCase):
             self.assertEqual(main(["run"]), 0)
             self.assertEqual(launch.call_args, default_launch)
             self.assertEqual(main(["run", "--max-attempts", "10"]), 0)
-            client.post.assert_called_with("/v1/channels", json={"provider": "codex", "model": None, "max_attempts": 10})
+            client.post.assert_called_with("/v1/channels", json=defaults | {"max_attempts": 10})
             self.assertEqual(launch.call_args, default_launch)
 
             self.assertEqual(main(["--", "-c", 'approvals_reviewer="user"']), 0)
             self.assertEqual(launch.call_args.args[1][-2:], ["-c", 'approvals_reviewer="user"'])
             self.assertEqual(main(["--provider", "claude"]), 0)
             self.assertNotIn('approvals_reviewer="auto_review"', launch.call_args.args[1])
+            for flag in ("--lang", "--language"):
+                for provider in ("codex", "claude"):
+                    self.assertEqual(main([flag, "ja", "--provider", provider]), 0)
+                    client.post.assert_called_with("/v1/channels", json=defaults | {"provider": provider, "language": "ja"})
+                    self.assertIn(f"hook {provider} ja", " ".join(launch.call_args.args[1]))

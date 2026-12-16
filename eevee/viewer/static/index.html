@@ -1,130 +1,130 @@
 <!doctype html>
-<html lang="ja">
+<html lang="{{language}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Eevee 研究ビューアー</title>
+  <title>{{Eevee Research Viewer}}</title>
   <link rel="stylesheet" href="/viewer.css">
   <script src="/viewer.js" type="module"></script>
 </head>
 <body>
-  <a class="skip-link" href="#workspace">研究の内容へ</a>
+  <a class="skip-link" href="#workspace">{{Skip to study}}</a>
   <header class="masthead">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
       <strong>Eevee</strong>
     </div>
     <details class="run-picker" id="run-picker">
-      <summary id="run-picker-toggle" aria-label="研究の切り替え">
+      <summary id="run-picker-toggle" aria-label="{{Switch study}}">
         <span id="project-name" class="project-name"></span>
-        <span id="current-run-label">研究ラン</span>
+        <span id="current-run-label">{{Study}}</span>
       </summary>
       <section class="run-popup" aria-labelledby="runs-title">
-        <h2 id="runs-title">研究の切り替え</h2>
-        <input type="search" id="run-search" aria-label="研究ランを検索" placeholder="研究名で検索">
+        <h2 id="runs-title">{{Switch study}}</h2>
+        <input type="search" id="run-search" aria-label="{{Search studies}}" placeholder="{{Search by title}}">
         <div class="run-list" id="run-list"></div>
       </section>
     </details>
     <div class="connection">
-      <span id="connection" role="status">接続中</span>
-      <button id="refresh" class="quiet-button" type="button">更新</button>
+      <span id="connection" role="status">{{Connecting}}</span>
+      <button id="refresh" class="quiet-button" type="button">{{Refresh}}</button>
     </div>
   </header>
 
   <main id="workspace" tabindex="-1">
     <section id="empty" class="empty">
-      <h1>研究ランを読み込み中</h1>
+      <h1>{{Loading studies}}</h1>
     </section>
     <div id="study" hidden>
       <header class="study-head">
         <div id="study-meta" class="study-meta"></div>
         <h1 id="study-title"></h1>
         <div class="study-overview">
-          <dl id="summary" class="summary" aria-label="研究の概要"></dl>
-          <button type="button" class="outline-button" id="usage-toggle" aria-haspopup="dialog">トークン使用量</button>
-          <div id="now" class="now" aria-label="現在の進行状況"></div>
+          <dl id="summary" class="summary" aria-label="{{Study overview}}"></dl>
+          <button type="button" class="outline-button" id="usage-toggle" aria-haspopup="dialog">{{Token usage}}</button>
+          <div id="now" class="now" aria-label="{{Current activity}}"></div>
         </div>
       </header>
 
       <div class="panes">
-        <aside class="trail" aria-label="探索の流れ">
+        <aside class="trail" aria-label="{{Research progress}}">
           <div class="trail-content">
             <div class="trail-head">
-              <div class="trail-tabs" role="group" aria-label="探索の表示方法">
-                <button data-trail="wiki" type="button" aria-pressed="false">研究Wiki</button>
-                <button data-trail="tree" type="button" aria-pressed="true">仮説木</button>
-                <button data-trail="history" type="button" aria-pressed="false">時系列</button>
+              <div class="trail-tabs" role="group" aria-label="{{Research views}}">
+                <button data-trail="wiki" type="button" aria-pressed="false">{{Research wiki}}</button>
+                <button data-trail="tree" type="button" aria-pressed="true">{{Hypothesis tree}}</button>
+                <button data-trail="history" type="button" aria-pressed="false">{{Timeline}}</button>
               </div>
             </div>
-            <nav id="wiki" class="trail-panel" hidden aria-label="解法の地図">
-              <input type="search" id="wiki-search" aria-label="地図を検索" placeholder="分野・解法・未解決の問いを検索">
+            <nav id="wiki" class="trail-panel" hidden aria-label="{{Solution map}}">
+              <input type="search" id="wiki-search" aria-label="{{Search map}}" placeholder="{{Search fields, approaches, and questions}}">
               <div id="wiki-index" class="trail-scroll"></div>
             </nav>
             <div id="tree-panel" class="trail-panel">
               <div class="tree-toolbar">
-                <input id="tree-search" type="search" aria-label="仮説を検索" placeholder="仮説を検索">
-                <select id="tree-filter" aria-label="仮説の状態" title="仮説の状態で絞り込む">
-                  <option value="all">すべて</option>
-                  <option value="running">実行中</option>
-                  <option value="pending">未実行・要再試行</option>
-                  <option value="evidence">評価結果・報告あり</option>
+                <input id="tree-search" type="search" aria-label="{{Search hypotheses}}" placeholder="{{Search hypotheses}}">
+                <select id="tree-filter" aria-label="{{Hypothesis status}}" title="{{Filter hypotheses by status}}">
+                  <option value="all">{{All}}</option>
+                  <option value="running">{{Running}}</option>
+                  <option value="pending">{{Pending or retry}}</option>
+                  <option value="evidence">{{Results or reports}}</option>
                 </select>
                 <details class="live-picker" id="live-picker" hidden>
-                  <summary id="live-label">実行中へ</summary>
+                  <summary id="live-label">{{Active trials}}</summary>
                   <div class="live-menu" id="live-menu"></div>
                 </details>
-                <div class="tree-zoom" role="group" aria-label="仮説木の表示倍率">
-                  <button id="zoom-out" type="button" aria-label="縮小">−</button>
-                  <button id="zoom-in" type="button" aria-label="拡大">＋</button>
-                  <button id="fit-tree" type="button">全体表示</button>
+                <div class="tree-zoom" role="group" aria-label="{{Tree zoom}}">
+                  <button id="zoom-out" type="button" aria-label="{{Zoom out}}">−</button>
+                  <button id="zoom-in" type="button" aria-label="{{Zoom in}}">＋</button>
+                  <button id="fit-tree" type="button">{{Fit tree}}</button>
                 </div>
               </div>
-              <div id="tree" class="tree-viewport" role="region" tabindex="0" aria-label="仮説木のキャンバス"></div>
-              <p id="tree-empty" class="tree-empty secondary" hidden>条件に一致する仮説はありません。</p>
+              <div id="tree" class="tree-viewport" role="region" tabindex="0" aria-label="{{Hypothesis tree canvas}}"></div>
+              <p id="tree-empty" class="tree-empty secondary" hidden>{{No hypotheses match your filters.}}</p>
             </div>
             <div id="history" class="trail-panel" hidden>
               <div class="history-toolbar">
-                <label class="checkbox"><input id="show-tools" type="checkbox"> ツール操作も表示</label>
+                <label class="checkbox"><input id="show-tools" type="checkbox">{{ Include tool calls}}</label>
               </div>
               <div id="history-scroll" class="trail-scroll">
                 <ol id="event-list" class="event-list"></ol>
-                <button id="older" class="quiet-button" type="button" hidden>さらに前を見る</button>
+                <button id="older" class="quiet-button" type="button" hidden>{{Load earlier events}}</button>
               </div>
             </div>
           </div>
         </aside>
 
-        <section class="inspector" id="inspector" aria-label="研究の詳細" tabindex="-1">
-          <nav id="breadcrumbs" class="breadcrumbs" aria-label="表示中の位置"></nav>
+        <section class="inspector" id="inspector" aria-label="{{Study details}}" tabindex="-1">
+          <nav id="breadcrumbs" class="breadcrumbs" aria-label="{{Current location}}"></nav>
           <div id="detail"></div>
           <section id="activity" hidden>
             <div class="diff-heading">
               <div>
-                <h2>Executorの作業ログ</h2>
+                <h2>{{Executor log}}</h2>
                 <p id="activity-title"></p>
               </div>
-              <button id="back-from-activity" class="outline-button" type="button">詳細へ戻る</button>
+              <button id="back-from-activity" class="outline-button" type="button">{{Back to details}}</button>
             </div>
-            <button id="older-activity" class="quiet-button" type="button" hidden>さらに前を見る</button>
+            <button id="older-activity" class="quiet-button" type="button" hidden>{{Load earlier events}}</button>
             <p id="activity-status" class="secondary" role="status"></p>
             <ol id="activity-entries" class="activity-entries"></ol>
           </section>
           <div id="diff" class="diff-content" hidden>
             <div class="diff-heading">
               <div>
-                <h2>コード差分</h2>
+                <h2>{{Code diff}}</h2>
                 <p id="diff-title"></p>
               </div>
-              <button id="back-detail" class="outline-button" type="button">試行の詳細へ戻る</button>
+              <button id="back-detail" class="outline-button" type="button">{{Back to trial}}</button>
             </div>
             <div class="diff-toolbar">
-              <label for="against">比較元</label>
+              <label for="against">{{Compare against}}</label>
               <select id="against">
-                <option value="parent">試行の開始時点</option>
-                <option value="baseline">研究の基準</option>
+                <option value="parent">{{Trial start}}</option>
+                <option value="baseline">{{Study baseline}}</option>
               </select>
             </div>
-            <pre id="patch" class="patch" tabindex="0" aria-label="コード差分"></pre>
+            <pre id="patch" class="patch" tabindex="0" aria-label="{{Code diff}}"></pre>
           </div>
         </section>
       </div>
@@ -132,8 +132,8 @@
   </main>
   <dialog id="usage-dialog" aria-labelledby="usage-title">
     <div class="usage-heading">
-      <h2 id="usage-title">トークン使用量</h2>
-      <form method="dialog"><button class="outline-button">閉じる</button></form>
+      <h2 id="usage-title">{{Token usage}}</h2>
+      <form method="dialog"><button class="outline-button">{{Close}}</button></form>
     </div>
     <div id="usage-body"></div>
   </dialog>

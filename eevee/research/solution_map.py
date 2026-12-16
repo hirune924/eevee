@@ -15,8 +15,9 @@ def synopsis(record):
 class SolutionMap:
     """The change log owns branch definitions. Stored tree annotations survive revisions."""
 
-    def __init__(self, store, root_id):
+    def __init__(self, store, root_id, language):
         self.root_id = root_id
+        self.language = language
         self.history = store.list("strategy_change", root_id)
         self.problem = None
         self.fields = {}
@@ -76,7 +77,7 @@ class SolutionMap:
 
     def definition(self, node):
         if node == self.root_id:
-            return {"name": "課題", "principle": self.problem}
+            return {"name": "課題" if self.language == "ja" else "Research question", "principle": self.problem}
         if node.startswith(self.root_id + ":field:"):
             return self.fields.get(node.removeprefix(self.root_id + ":field:"), {})
         return self.directions.get(node.removeprefix(self.root_id + ":approach:"), {})
@@ -181,5 +182,9 @@ class SolutionMap:
                 node["parent_id"] = self.branch_id(next(iter(targets)))
             else:
                 if shared not in nodes:
-                    branch(shared, self.root_id, "shared", "共通調査・未分類", "複数の分野にまたがる調査や、分類前の仮説")
+                    if self.language == "ja":
+                        branch(shared, self.root_id, "shared", "共通調査・未分類", "複数の分野にまたがる調査や、分類前の仮説")
+                    else:
+                        branch(shared, self.root_id, "shared", "Shared and unclassified",
+                               "Cross-disciplinary research and hypotheses awaiting classification")
                 node["parent_id"] = shared

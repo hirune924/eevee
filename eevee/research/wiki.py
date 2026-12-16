@@ -27,7 +27,8 @@ def wiki(tree, strategy, selected=None, *, history=False):
         description = synopsis(page) or synopsis(summary)
         index.append({
             "id": key, "parent_id": node["parent_id"], "kind": node.get("kind", "problem"),
-            "name": node.get("title") or "課題の捉え方", "version": mapping.versions.get(key),
+            "name": node.get("title") or ("課題の捉え方" if mapping.language == "ja" else "Problem formulation"),
+            "version": mapping.versions.get(key),
             "description": description or synopsis({"summary": node.get("problem") or node["hypothesis"]}),
             "open_question": page.get("open_question") or summary.get("open_question")
                              or row.get("open_question") or row.get("question"),

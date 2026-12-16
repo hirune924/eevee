@@ -18,6 +18,7 @@ from ..agents.cli import AUTH_OVERRIDES, cli
 from ..agents.codex import open_codex
 from ..agents.permissions import approval_signature, session_permissions
 from ..agents.session import Decision, SessionEvents, SessionOptions
+from ..language import DEFAULT_LANGUAGE, LANGUAGES, study_language, validate_language
 from ..evaluation.artifacts import Snapshots, protected_inputs
 from ..evaluation.development import evaluate_project, evaluation_contract_id, finite_number
 from ..evaluation.sandbox import SandboxError
@@ -166,7 +167,7 @@ class RunEngine:
                 data.pop("index")
             return {"wiki": data}
         if view == "decision":
-            return {"run": present(run, "id", "goal", "user_request", "completion_condition",
+            return {"run": present(run, "id", "goal", "language", "user_request", "completion_condition",
                                    "max_attempts", "checkpoint", "evaluation", "evaluation_contract_id", "secondary")
                            | {"interaction": interaction.state(run)}
                            | directions.current(run),
@@ -186,7 +187,9 @@ class RunEngine:
         return review
 
     def start(self, provider, conversation, command_id, goal, model, evaluation, permissions=None, *,
-              user_request=None, completion_condition=None, max_attempts=None, secondary=None, interaction_config=None):
+              user_request=None, completion_condition=None, max_attempts=None, secondary=None, interaction_config=None,
+              language=DEFAULT_LANGUAGE):
+        validate_language(language)
         config = interaction.settings(**(interaction_config or {"mode": "auto"}))
         secondary = secondary_config(provider, secondary)
         if not goal.strip():
@@ -202,6 +205,7 @@ class RunEngine:
             if evaluation and "timeout_seconds" in (existing.get("evaluation") or {}):
                 requested = {"timeout_seconds": None, **evaluation}
             if (existing["goal"] != goal or existing["evaluation"] != requested
+                    or study_language(existing) != language
                     or existing.get("initial_interaction", interaction.settings("auto")) != config
                     or existing.get("secondary") != secondary
                     or existing.get("max_attempts") != max_attempts
@@ -219,7 +223,7 @@ class RunEngine:
             if timeout is not None and (not finite_number(timeout) or timeout <= 0):
                 raise ValueError("Provide a positive finite evaluation timeout or omit it.")
         run = {"id": run_id, "run_id": run_id, "status": "queued", "goal": goal, "provider": provider,
-               "model": model, "evaluation": evaluation, "notes": [], "permissions": permissions or {},
+               "model": model, "language": language, "evaluation": evaluation, "notes": [], "permissions": permissions or {},
                "user_request": user_request, "completion_condition": completion_condition,
                "initial_interaction": config, "interaction": interaction.begin(config)}
         if max_attempts is not None:
@@ -974,7 +978,10 @@ class RunEngine:
                         result = await session.run(coordinator_prompt(
                             current, [], tree=tree, deciding=True, recovery=True, feed=feed))
                         continue
-                    cause = "Coordinatorの再判断で、次の作業も完了条件を満たす証拠も登録されませんでした。再開できます。"
+                    cause = ("Coordinatorの再判断で、次の作業も完了条件を満たす証拠も登録されませんでした。再開できます。"
+                             if study_language(current) == "ja" else
+                             "The Coordinator did not schedule more work or show that the study met its "
+                             "completion criteria. You can resume the study.")
                     self.put("run", current | {"status": "incomplete", "report": result.text, "error": cause},
                              "run.incomplete")
                     return
@@ -1272,6 +1279,9 @@ class RunEngine:
         system = COORDINATOR_PROMPT if coordinator else EXECUTOR_PROMPT
         if coordinator and run.get("secondary"):
             system += HYBRID_PROMPT
+        system += (f" Write all user-facing text in natural {LANGUAGES[study_language(run)]} unless the user "
+                   "requests otherwise. This includes plans, consultations, titles, wiki pages and reports. "
+                   "Preserve code, schema keys, enum values, commands and verbatim quotations.")
         # Resume may use a snapshot containing an older copy of Eevee itself.
         mcp = (sys.executable, "-I", "-m", "eevee.run_bridge", "agent" if coordinator else "reader",
                str(self.socket), token)

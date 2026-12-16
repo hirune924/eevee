@@ -10,7 +10,7 @@ from .routing import STRATEGY_REVIEW
 from .strategy import Strategy, decision_context, needs_attention
 
 
-PROMPT_VERSION = "p6"
+PROMPT_VERSION = "p7"
 HYBRID_PROMPT = (
     "\nYou remain the sole Coordinator. Eevee assigns Executors across providers. Keep the research "
     "question first. For an independent formulation use purpose=explore, for a counterargument use "
@@ -29,8 +29,7 @@ REVIEW_INSTRUCTIONS = (
     "to continued refinement and explain what evidence would change your advice. Include concrete "
     "discriminating experiments in proposals, sources actually consulted and submitted='report'."
 )
-REPORT_LANGUAGE = (
-    "Write titles, map entries, findings and explanations in natural Japanese unless the user asks otherwise. "
+REPORT_STYLE = (
     "Write for a person joining the study today. Name the subject and action in everyday words. "
     "Explain necessary terms on first use. Avoid compressed noun strings, internal IDs and unexplained shorthand "
     "in prose. Keep exact technical details, values, citations and commands in supporting evidence. "
@@ -80,10 +79,10 @@ COORDINATOR_PROMPT = (
     "After mapping, locate the baseline within the solution space, identify the failure or assumption each mechanism "
     "addresses, and register distinct hypotheses with hypothesis_propose before running them. If evidence is missing, "
     "run a diagnostic or inspect relevant tests and logs. Give each hypothesis and trial a short, concrete "
-    "title naming a specific change or question. Prefer 「混雑時だけ受付数を減らす」 over 「適応的流量制御の検証」. "
+    "title naming a specific change or question in concrete terms. "
     "In assumptions explain the problem that motivated the idea. In test explain what you will change, "
     "what stays fixed and what outcome would support it. "
-    + REPORT_LANGUAGE +
+    + REPORT_STYLE +
     "Say what would verify that each mechanism is active "
     "and what finding would support or weaken its effect. Respect narrow requests and record why only one direction "
     "is worth comparing when appropriate. Use hypothesis_compare before hypothesis_run. For open-ended choices, "
@@ -207,7 +206,7 @@ EXECUTOR_PROMPT = (
     "which design assumptions remained fixed. Include sources (array of source links or "
     "names plus what each changes), proposals (array of actionable new ideas), and submitted ('candidate' if "
     "leaving an artifact for evaluation, 'report' for investigation only). For deliverable=auto choose yourself. "
-    "For discovery include source names or links in work. " + REPORT_LANGUAGE
+    "For discovery include source names or links in work. " + REPORT_STYLE
 )
 
 
@@ -286,7 +285,7 @@ FRAMING = (
     "Flag unknowns and access limitations. Distinguish general practice from an unverified idea.\n"
     "Publish the first map using strategy_update(change={change_id, previous: null, evidence_through: 0, "
     "problem, fields: [{id, name, relevance, sources, open_question}], directions: [{id, approach: "
-    "{field_id, name, principle, practices}, question, assumption, sources}]}). Use Japanese for the reader. "
+    "{field_id, name, principle, practices}, question, assumption, sources}]}). "
     "Give approaches that remain meaningful across implementations. Include promising untried approaches "
     "even when their first experiment is unclear. A field under investigation can have an open question "
     "and no approach yet. Check whether the branches would still make sense with a different baseline."

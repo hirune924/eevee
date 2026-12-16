@@ -1,101 +1,105 @@
 # Eevee
 
-**Codex や Claude Code との会話から、複数のエージェントに調査と実験を任せられる研究ツールです。**
+**Eevee is a multi-agent research harness that orchestrates Claude Code and Codex for open-ended experimentation.**
 
-解きたい課題を伝えると、Eevee は関連分野を調べて解法の候補を整理し、最初に何を検証するか提案します。実験が始まると、結果をもとに次の仮説を選びます。途中で方針を変えたり、以前の失敗を別の条件で検証し直したりできます。
+Start with a codebase and a research question. From a single CLI session, you can direct a team of agents that propose competing hypotheses, run experiments in separate workspaces, and use the results to choose what to test next.
 
-[クイックスタート](#クイックスタート) · [研究の進め方](#研究の進め方) · [利用ガイド](docs/usage.md) · [設計](ARCHITECTURE.md) · [ロードマップ](ROADMAP.md)
+Eevee keeps a persistent record of the search, including negative results and untested alternatives. You can revisit an earlier branch, challenge an assumption, or leave the team to explore autonomously. Use either CLI on its own or combine both in one study.
 
-![Titanic の生存予測の仮説木。研究分野から手法と個別の仮説に枝分かれし、未着手の案と検証済みの結果が並ぶ](docs/images/hypothesis-tree.png)
+**English** · [日本語](README.ja.md)  |  [Quickstart](#quickstart) · [Research workflow](#research-workflow) · [Hybrid execution](#hybrid-execution) · [MIT License](LICENSE)
 
-*Titanic の探索例。「分類」で絞り込んだ仮説木です。枝を選ぶと、検証の前提、実験内容、結果、実行ログを確認できます。*
+## Research workflow
 
-## クイックスタート
+Eevee assigns three roles to native Claude Code and Codex sessions.
 
-Eevee は開発中で、主な検証環境は macOS です。
+| Role | Responsibility |
+| --- | --- |
+| **Interface** | Runs in your terminal. Relays your objectives, feedback, and approvals to the research process. |
+| **Coordinator** | Formulates competing hypotheses, prioritizes experiments, and reviews the evidence for and against each hypothesis. |
+| **Executor** | Investigates a question, implements and tests a candidate, or independently reviews a strategy. Reports findings, limitations, and proposed follow-up work. |
 
-- Python 3.11 以上と [uv](https://docs.astral.sh/uv/)
-- ログイン済みの [Codex CLI](https://github.com/openai/codex) または [Claude Code](https://github.com/anthropics/claude-code)
+The Coordinator prioritizes hypotheses by expected improvement, confidence, and how much a positive or negative result would change the search strategy. Executors share plans before implementation to flag redundant work while preserving deliberate replications.
 
-評価コマンドを使う場合は、Claude Code で研究するときも実行環境として Codex CLI が必要です。
+- **Solution map.** The research wiki organizes approaches by field, assumptions, and open questions. It includes directions that have yet to be tested.
+- **Hypothesis tree.** Each branch connects a hypothesis to its experiments, code changes, and results. Findings from child branches inform subsequent decisions, including after a study resumes.
+- **Independent evaluation.** When you supply an evaluation command, Eevee runs it on a saved copy of the candidate. It supports scalar objectives, multiple metrics, and pass/fail checks. For qualitative studies, the Coordinator can review reports and artifacts directly.
 
-### 1. 起動する
+## Quickstart
+
+Eevee is in active development. macOS is the primary test platform.
+
+Install [uv](https://docs.astral.sh/uv/) and sign in to [Claude Code](https://github.com/anthropics/claude-code) or the [Codex CLI](https://github.com/openai/codex). Eevee requires Python 3.11 or later. If you use an evaluation command, install the Codex CLI for its local sandbox, even when Claude Code runs the study.
 
 ```bash
 git clone https://github.com/hirune924/eevee.git
 cd eevee
 ```
 
-Eevee のディレクトリから起動します。初回は `uv run` が Python 環境を準備します。Codex を使い、現在のディレクトリを研究対象にする場合は、このコマンドだけで始められます。
+Run one of the following commands from the Eevee checkout. Replace `../my-project` with the directory you want the agents to work on.
 
-```bash
-uv run eevee
-```
-
-自分のプロジェクトで使う場合は、`../my-project` をそのパスに置き換えてください。
-
-| 使う CLI | 起動コマンド |
+| Primary agent | Launch |
 | --- | --- |
-| Codex | `uv run eevee --cwd ../my-project` |
 | Claude Code | `uv run --extra claude eevee --provider claude --cwd ../my-project` |
-| Codex をメインに Claude Code を併用 | `uv run --extra claude eevee --secondary claude --cwd ../my-project` |
+| Codex | `uv run eevee --cwd ../my-project` |
+
+With Codex installed, `uv run eevee` opens Codex in the current directory. To pass native CLI options, put them after `--`. If Codex requests hook approval, review the `eevee.run_bridge hook codex` session hook.
 
 > [!IMPORTANT]
-> 研究開始時に、対象ディレクトリのファイルを作業用にコピーします。`.gitignore` で除外したファイルもコピーされることがあります。秘密情報や最終評価用の正解データは事前に対象から外してください。[保存と除外の詳細](docs/usage.md#コードの履歴と作業コピー)
+> Eevee snapshots the project when a study starts. The snapshot can include untracked files, even those listed in `.gitignore`. Keep credentials and held-out answers outside the research directory. Exclude `.eevee/` from version control.
 
-### 2. 会話で課題を伝える
+### Start and steer a study
 
-> このプロジェクトの検索 API で、一部のリクエストだけ極端に遅くなる原因を調べたい。検索結果の正しさを保ちながら改善したいので、まず Eevee で調査の進め方と検証方法を提案して。
+Describe your research objective in the CLI and ask Eevee to start a study. Specify any evaluation criteria, protected inputs, or stopping conditions that matter. You can switch modes in the same conversation at any point.
 
-既定の **Plan** モードでは、調査をもとに候補と推奨案を提示し、実験を始める前に返答を待ちます。評価コマンドは任意です。数値スコア、テストの成否、複数の指標、調査報告を使い分けられます。[評価方法の選び方](docs/usage.md#開発中の評価)
+| Mode | Behavior |
+| --- | --- |
+| **Plan** (default) | Investigates the problem and proposes alternatives. Waits for your approval before starting new experiments. |
+| **Interactive** | Consults you at major decisions or at an interval you specify. Continues with its recommendation unless you ask it to wait. |
+| **Auto** | Selects and runs experiments autonomously. Required permissions and decisions that only you can make still reach the Interface. |
 
-Codex で初回にフックの確認が表示されたら、[接続と承認の手順](docs/usage.md#初回の接続と承認) を参照してください。
+**Studies have no default trial limit.** Closing the CLI leaves the local research service running. Ask the Interface to pause the study to interrupt active work. To return, launch Eevee in the same project with the same primary agent, reopen the original conversation with `/resume`, and ask to resume the study.
 
-### 3. ブラウザで探索を見る
+### Inspect a study
 
-別のターミナルで、研究を始めたときと同じプロジェクトを指定します。現在のディレクトリが対象なら `uv run eevee view` だけで開けます。
+In another terminal, run the viewer from the Eevee checkout with the same project path.
 
 ```bash
 uv run eevee view --cwd ../my-project
 ```
 
-**研究Wiki** で解法の全体像と根拠を、**仮説木** で各案の進捗と結果を、**時系列** で判断の経緯を確認できます。ビューアーは読み取り専用です。指示や承認は元の会話から行います。
+The local, read-only viewer lets you navigate the research wiki and hypothesis tree, inspect diffs and execution logs, and review token usage by agent. Use the CLI to steer the study and handle approvals.
 
-## 研究の進め方
+### Language
 
-Eevee は同じ研究の途中でも、会話でモードを切り替えられます。
+English is the default for new studies and the viewer. Add `--lang ja` to the launch command for Japanese conversation and research records. The language is saved with the study. Studies created before language selection retain Japanese.
 
-| モード | 会話の例 | 研究の進み方 |
-| --- | --- | --- |
-| **Plan** | 「実験の前に、他の分野の手法も調べて」 | 計画を見直し、新しい実験は合意まで保留します。 |
-| **Interactive** | 「この計画で始めて。30分ごとに方針を相談して」 | 重要な分岐や指定した間隔で相談します。返答を待つよう指定しない限り、推奨案で進みます。 |
-| **Auto** | 「ここからは自律的に進めて」 | 定期的な方針確認を外します。必要な権限確認は残ります。 |
+The viewer has its own `--lang en` or `--lang ja` option. Changing the display language preserves the original text of reports, evidence, and logs.
 
-**試行数に既定の上限はありません。** 会話を閉じても研究はバックグラウンドで続きます。止めたいときは「研究を一時停止して」と伝えてください。後日、同じプロジェクトで Eevee を起動し、`/resume` で元の会話を開いて「研究を再開して」と頼めます。[一時停止と再開](docs/usage.md#一時停止と再開)
+## Hybrid execution
 
-### エージェントの役割
+Keep the Interface and Coordinator on the primary agent and assign a share of Executor tasks to the other provider. Sign in to both CLIs first.
 
-| 役割 | 担当 |
-| --- | --- |
-| **Interface** | 普段の CLI でユーザーと対話し、依頼や方針変更を伝え、相談や承認を取り次ぎます。 |
-| **Coordinator** | 解法の地図と仮説木を更新し、未検証の案と過去の結果を比較して、次の調査や実験を選びます。 |
-| **Executor** | 専用の作業コピーで調査、実装、検証を行い、成果物と結果を報告します。 |
+```bash
+uv run --extra claude eevee --provider claude --secondary codex --cwd ../my-project
+```
 
-Codex と Claude Code を併用すると、会話と指揮はメインに固定したまま、一部の実験や戦略の相談をもう一方に任せられます。[併用の設定と割り当て](docs/usage.md#codexとclaude-codeの併用)
+- `--secondary-ratio` sets the target fraction of Executor assignments for the secondary provider (default `0.2`). Set it to `0` to reserve the secondary provider for strategy reviews.
+- `--model` and `--secondary-model` select the respective models. By default, each CLI uses its configured model.
 
-## ドキュメント
+The Coordinator can request an independent assessment when progress stalls or several approaches rely on the same assumption. Both providers may process project code and research records in a hybrid study.
 
-- [利用ガイド](docs/usage.md) — 起動と権限、評価コマンド、研究の再開、コードの履歴
-- [探索戦略](RESEARCH_STRATEGY.md) — 仮説の選び方、実験の重複検知、停滞したときの方針転換
-- [モジュール設計](ARCHITECTURE.md) — エージェントの接続、研究のライフサイクル、評価と保存
-- [開発ロードマップ](ROADMAP.md) — 実装済みの機能と今後の課題
+## Documentation and development
 
-## 開発に参加する
+The [user guide](docs/usage.md), [search strategy](RESEARCH_STRATEGY.md), [architecture](ARCHITECTURE.md), and [roadmap](ROADMAP.md) are currently in Japanese.
 
-不具合や改善案は [Issues](https://github.com/hirune924/eevee/issues) へ。再現手順、使用した CLI とモード、期待した動作と実際の動作があると調査に役立ちます。研究の記録は対象プロジェクトの `.eevee/service/` に保存されます。共有する際は機密情報を除いてください。
+Report bugs and propose improvements in [Issues](https://github.com/hirune924/eevee/issues). Include the CLI, mode, and steps to reproduce the issue. Remove sensitive information before sharing logs from `.eevee/service/`.
 
-変更を加えるときは [開発ガイド](AGENTS.md) を参照してください。テストはリポジトリのルートで実行できます。
+Run the test suite from the repository root.
 
 ```bash
 uv run --locked python -m unittest discover -s tests
 ```
+
+## License
+
+[MIT](LICENSE) © 2026 hirune924

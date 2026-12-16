@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 
 from .agents.cli import AUTH_OVERRIDES, cli, stdio_mcp_arguments
+from .language import DEFAULT_LANGUAGE, add_language_option
 from .research.routing import DEFAULT_SECONDARY_RATIO, secondary_config
 from .transport import INTERFACE_CHANNEL, ensure_service, transport
 
@@ -38,10 +39,10 @@ def codex_search_override(arguments):
     return mode if mode in ("live", "indexed", "cached", "disabled") else None
 
 
-def native_command(provider, socket, channel, model):
+def native_command(provider, socket, channel, model, language=DEFAULT_LANGUAGE):
     args = ["-m", "eevee.run_bridge", "interface", str(socket), channel]
     command = [cli(provider), *stdio_mcp_arguments(provider, "eevee", args)]
-    hook = shlex.join([sys.executable, "-m", "eevee.run_bridge", "hook", provider])
+    hook = shlex.join([sys.executable, "-m", "eevee.run_bridge", "hook", provider, language])
     if provider == "codex":
         rules = '[{hooks=[{type="command",command=' + json.dumps(hook) + ',timeout=5}]}]'
         # Set only the reviewer. Native overrides passed after -- take precedence.
@@ -75,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--provider", choices=("codex", "claude"))
     parser.add_argument("--cwd", type=Path, default=Path.cwd())
     parser.add_argument("--model")
+    add_language_option(parser)
     parser.add_argument("--secondary", choices=("codex", "claude"),
                         help="second provider for Executors and strategy reviews in new studies")
     parser.add_argument("--secondary-model", help="model for the second provider (default: its native model)")
@@ -109,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--holdout requires --finalize")
     provider = args.provider or ("codex" if shutil.which("codex") else "claude")
     try:
-        settings = {"provider": provider, "model": args.model}
+        settings = {"provider": provider, "model": args.model, "language": args.language}
         if args.secondary:
             secondary = {"provider": args.secondary, "model": args.secondary_model}
             if args.secondary_ratio is not None:
@@ -132,8 +134,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.secondary and data.get("secondary") != settings["secondary"]:
             parser.error("This project's running Eevee service does not support hybrid studies. "
                          "Restart the service after active work finishes, then try again.")
+        # Existing studies must stay accessible while an older, Japanese-only service is busy.
+        language = data.get("language", "ja")
+        if language != args.language:
+            print("This project is still running an older Japanese-only Eevee service. "
+                  "Restart it after active work finishes to enable English for new studies.", file=sys.stderr)
         channel = data["channel"]
-        command = native_command(provider, socket, channel, args.model)
+        command = native_command(provider, socket, channel, args.model, language)
     except (OSError, RuntimeError, ValueError, httpx.HTTPError) as error:
         parser.error(str(error))
     command.extend(argv[split + 1:])

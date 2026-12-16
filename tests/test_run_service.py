@@ -513,7 +513,7 @@ class RunServiceTests(unittest.IsolatedAsyncioTestCase):
                 try:
                     condition = "Verify that reimporting this recording creates no duplicates."
                     launched = engine.start("codex", "chat", "start", "Investigate reimport behavior", None, config,
-                                            user_request=condition, completion_condition=condition)
+                                            user_request=condition, completion_condition=condition, language="ja")
                     await asyncio.wait_for(engine.tasks[launched["id"]], 3)
                     state = engine.state(launched["id"])
                     self.assertEqual(state["run"]["status"], "completed")
