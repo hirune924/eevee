@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 
 from .agents.cli import AUTH_OVERRIDES, cli, stdio_mcp_arguments
+from .evaluation.development import DEFAULT_RUNNER, RUNNERS, SANDBOX_RUNNER
 from .language import DEFAULT_LANGUAGE, add_language_option
 from .research.routing import DEFAULT_SECONDARY_RATIO, secondary_config
 from .transport import INTERFACE_CHANNEL, ensure_service, transport
@@ -83,6 +84,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--secondary-ratio", type=float, metavar="FRACTION",
                         help=f"target share of Executor assignments (default {DEFAULT_SECONDARY_RATIO}, 0 for reviews only)")
     parser.add_argument("--max-attempts", type=int, help="maximum Executor dispatches for a new study (default unlimited)")
+    parser.add_argument("--evaluation-runner", choices=RUNNERS,
+                        help="development evaluation for new studies: local (default, trusted projects only) "
+                             "or codex-sandbox (offline, requires Codex CLI)")
     parser.add_argument("--finalize", metavar="STUDY_ID", help="score a frozen candidate or read its final status")
     parser.add_argument("--holdout", type=Path, help="operator-side JSON bundle for --finalize")
     parser.add_argument("prompt", nargs="?")
@@ -99,6 +103,8 @@ def main(argv: list[str] | None = None) -> int:
         from .evaluation.holdout import finalize_run
         from .evaluation.sandbox import SandboxError
 
+        if args.evaluation_runner:
+            parser.error("--evaluation-runner applies only to development evaluation in new studies")
         if args.prompt or args.provider or args.model or args.secondary or split != len(argv):
             parser.error("--finalize runs locally without native chat options")
         try:
@@ -111,7 +117,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--holdout requires --finalize")
     provider = args.provider or ("codex" if shutil.which("codex") else "claude")
     try:
-        settings = {"provider": provider, "model": args.model, "language": args.language}
+        settings = {"provider": provider, "model": args.model, "language": args.language,
+                    "evaluation_runner": args.evaluation_runner or DEFAULT_RUNNER}
         if args.secondary:
             secondary = {"provider": args.secondary, "model": args.secondary_model}
             if args.secondary_ratio is not None:
@@ -131,6 +138,11 @@ def main(argv: list[str] | None = None) -> int:
             response = client.post("/v1/channels", json=settings)
             response.raise_for_status()
         data = response.json()
+        if "evaluation_runner" not in data and settings["evaluation_runner"] != SANDBOX_RUNNER:
+            print("This project's older Eevee service still runs development evaluations in the offline Codex "
+                  "sandbox. Restart it after active work finishes to enable local evaluation.", file=sys.stderr)
+        elif data.get("evaluation_runner", SANDBOX_RUNNER) != settings["evaluation_runner"]:
+            parser.error("The project's Eevee service did not select the requested development evaluation runner.")
         if args.secondary and data.get("secondary") != settings["secondary"]:
             parser.error("This project's running Eevee service does not support hybrid studies. "
                          "Restart the service after active work finishes, then try again.")

@@ -17,6 +17,7 @@ from starlette.routing import Route
 from .research.engine import ACTIVE, RunEngine, explicit_condition
 from .research import interaction
 from .agents.permissions import interface_permissions, native_request
+from .evaluation.development import DEFAULT_RUNNER, stored_runner, validate_runner
 from .language import DEFAULT_LANGUAGE, study_language, validate_language
 from .research.routing import secondary_config
 from .research.context import present
@@ -55,11 +56,13 @@ class Service:
             raise ValueError("Choose Codex or Claude Code.")
         secondary = secondary_config(body["provider"], body.get("secondary"))
         language = validate_language(body.get("language", DEFAULT_LANGUAGE))
+        evaluation_runner = validate_runner(body.get("evaluation_runner", DEFAULT_RUNNER))
         key = token_urlsafe(32)
         self.channels[key] = {"provider": body["provider"], "model": body.get("model"),
                               "language": language, "max_attempts": body.get("max_attempts"),
+                              "evaluation_runner": evaluation_runner,
                               "web_search": body.get("web_search"), "refs": {}}
-        result = {"channel": key, "language": language}
+        result = {"channel": key, "language": language, "evaluation_runner": evaluation_runner}
         if secondary:
             self.channels[key]["secondary"] = secondary
             result["secondary"] = secondary
@@ -88,9 +91,12 @@ class Service:
         result = {"context_ref": ref, "run_id": run_id}
         if channel:
             result["language"] = channel["language"]
+            result["evaluation_runner"] = channel["evaluation_runner"]
         if run_id:
             run = self.engine.lookup("run", run_id)
             result["language"] = study_language(run)
+            if run.get("evaluation"):
+                result["study_evaluation_runner"] = stored_runner(run["evaluation"])
             cfg = interaction.state(run)
             result["research_mode"] = cfg["mode"]
             result["review_pending"] = bool(interaction.waiting(run) or cfg.get("questions"))
@@ -110,6 +116,7 @@ class Service:
                                     channel["model"], body.get("evaluation"), permissions,
                                     user_request=native_request(channel["provider"], binding),
                                     language=channel["language"],
+                                    evaluation_runner=channel["evaluation_runner"],
                                     secondary=channel.get("secondary"),
                                     interaction_config=interaction.requested(body),
                                     max_attempts=channel.get("max_attempts"),

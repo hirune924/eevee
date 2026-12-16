@@ -28,7 +28,7 @@ Coordinator は、期待できる改善幅と仮説の確度に加え、成功�
 
 Eevee は開発中です。主な検証環境は macOS です。
 
-Python 3.11 以上と [uv](https://docs.astral.sh/uv/) を用意し、[Claude Code](https://github.com/anthropics/claude-code) または [Codex CLI](https://github.com/openai/codex) にログインしてください。評価コマンドは Codex CLI のローカルサンドボックスで実行するため、採点を行う場合は Claude Code で研究するときも Codex CLI が必要です。
+Python 3.11 以上と [uv](https://docs.astral.sh/uv/) を用意し、[Claude Code](https://github.com/anthropics/claude-code) または [Codex CLI](https://github.com/openai/codex) にログインしてください。どちらか一方だけで、開発中の独立評価まで行えます。
 
 ```bash
 git clone https://github.com/hirune924/eevee.git
@@ -45,6 +45,8 @@ Eevee をクローンしたディレクトリから起動します。`../my-proj
 Codex がインストールされていれば、`uv run eevee` だけで現在のディレクトリを対象に英語で起動します。`--` 以降の引数は各 CLI に渡されます。初回に Codex がフックの承認を求めたら、`eevee.run_bridge hook codex` の内容を確認してください。
 
 > [!IMPORTANT]
+> 開発評価では既定で、候補の作業コピー上で評価コマンドを実行します。候補コードは研究サービスと同じ権限でファイルやネットワークにアクセスできるため、信頼できるプロジェクトで使ってください。通信を無効にし、書き込みを作業コピー内に限定するには `--evaluation-runner codex-sandbox` を指定します（Codex CLI が必要）。保持セットを使う最終評価には引き続き macOS と Codex CLI が必要です。
+>
 > Eevee は研究開始時にプロジェクトのスナップショットを保存します。`.gitignore` に含まれる未追跡ファイルも対象になり得ます。認証情報や最終評価用の正解データは研究対象の外に保管し、`.eevee/` は Git の管理対象から外してください。
 
 ### 研究の開始と方針変更

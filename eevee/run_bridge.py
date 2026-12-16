@@ -39,6 +39,7 @@ STUDY_INSTRUCTIONS = (
     "Leave methods, source research, web search, dependencies, candidate files, compute and time open unless "
     "the user or the actual task requires a constraint. Do not import restrictions from earlier benchmarks. "
     "Separate scoring integrity and held-out answers from research into public methods. Preserve native permissions. "
+    "Use only trusted development evaluation commands consistent with the user's instructions. "
     "Protect the evaluator and its inputs, not the candidate's implementation or dependency manifests by default. "
     "Pass completion_condition only for a concrete endpoint the user requested, quoting their exact words. "
     "An open-ended objective like improving a model has no completion condition. Report progress while it runs; "
@@ -536,6 +537,12 @@ def bind_hook(provider, language=DEFAULT_LANGUAGE):
                f"Use {name} for replies, plans and research updates unless the user requests otherwise. "
                "Preserve the user's original requirements, code and quoted evidence. "
                + STUDY_INSTRUCTIONS)
+    if runner := binding.get("evaluation_runner"):
+        context += f" New studies use the {runner} development evaluator."
+        if runner == "local":
+            context += " Evaluation commands run in a snapshot copy with the local service's host and network access."
+    if binding.get("study_evaluation_runner") and binding["study_evaluation_runner"] != binding.get("evaluation_runner"):
+        context += f" The existing study keeps its {binding['study_evaluation_runner']} development evaluator."
     if secondary := binding.get("secondary"):
         context += (f" New studies keep {provider} as Coordinator. Eevee routes a target share of "
                     f"{secondary['ratio']:.1%} of Executors to {secondary['provider']}. "

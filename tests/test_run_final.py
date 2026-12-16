@@ -11,7 +11,7 @@ import httpx
 
 from eevee.agents.session import NativeResult
 from eevee.evaluation.holdout import finalize_run
-from eevee.evaluation.sandbox import CommandResult
+from eevee.evaluation.sandbox import CommandResult, SandboxError
 from eevee.research.engine import RunEngine
 from eevee.research.tree import measured_change
 from eevee.run_service import Service
@@ -98,6 +98,8 @@ class RunFinalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await interface("control", action="resume")).status_code, 400)
 
                 # Resume a holdout started before the shared demo launcher was removed.
+                with patch("shutil.which", return_value=None), self.assertRaises(SandboxError):
+                    await finalize_run(engine.project, engine.directory, "study", bundle)
                 engine.put("final", frozen | {"status": "evaluating", "holdout_runtime": runtime | {
                     "launcher_sha256": "legacy-launcher", "limits": {"wall_seconds": 20},
                 }})

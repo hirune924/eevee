@@ -28,7 +28,7 @@ The Coordinator prioritizes hypotheses by expected improvement, confidence, and 
 
 Eevee is in active development. macOS is the primary test platform.
 
-Install [uv](https://docs.astral.sh/uv/) and sign in to [Claude Code](https://github.com/anthropics/claude-code) or the [Codex CLI](https://github.com/openai/codex). Eevee requires Python 3.11 or later. If you use an evaluation command, install the Codex CLI for its local sandbox, even when Claude Code runs the study.
+Install [uv](https://docs.astral.sh/uv/) and sign in to [Claude Code](https://github.com/anthropics/claude-code) or the [Codex CLI](https://github.com/openai/codex). Eevee requires Python 3.11 or later. Either CLI alone supports the full development loop, including independent evaluation.
 
 ```bash
 git clone https://github.com/hirune924/eevee.git
@@ -45,6 +45,8 @@ Run one of the following commands from the Eevee checkout. Replace `../my-projec
 With Codex installed, `uv run eevee` opens Codex in the current directory. To pass native CLI options, put them after `--`. If Codex requests hook approval, review the `eevee.run_bridge hook codex` session hook.
 
 > [!IMPORTANT]
+> By default, development evaluation runs commands and candidate code in a fresh copy with the local service's filesystem and network access. Use this mode only for trusted projects. For offline evaluation with writes restricted to the copy, add `--evaluation-runner codex-sandbox` (requires Codex CLI). Final evaluation on a held-out dataset still requires macOS and Codex CLI.
+>
 > Eevee snapshots the project when a study starts. The snapshot can include untracked files, even those listed in `.gitignore`. Keep credentials and held-out answers outside the research directory. Exclude `.eevee/` from version control.
 
 ### Start and steer a study

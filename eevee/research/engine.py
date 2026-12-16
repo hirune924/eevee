@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-import shutil
 import sys
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import asdict
@@ -20,7 +19,8 @@ from ..agents.permissions import approval_signature, session_permissions
 from ..agents.session import Decision, SessionEvents, SessionOptions
 from ..language import DEFAULT_LANGUAGE, LANGUAGES, study_language, validate_language
 from ..evaluation.artifacts import Snapshots, protected_inputs
-from ..evaluation.development import evaluate_project, evaluation_contract_id, finite_number
+from ..evaluation.development import (DEFAULT_RUNNER, evaluate_project, evaluation_contract_id, finite_number,
+                                      stored_runner, validate_runner)
 from ..evaluation.sandbox import SandboxError
 from .context import DecisionFeed, compact_attempt, compact_knowledge, compact_node, evidence_digest, present, study_overview
 from . import briefs, directions, evidence as sources, interaction
@@ -188,8 +188,9 @@ class RunEngine:
 
     def start(self, provider, conversation, command_id, goal, model, evaluation, permissions=None, *,
               user_request=None, completion_condition=None, max_attempts=None, secondary=None, interaction_config=None,
-              language=DEFAULT_LANGUAGE):
+              language=DEFAULT_LANGUAGE, evaluation_runner=DEFAULT_RUNNER):
         validate_language(language)
+        validate_runner(evaluation_runner)
         config = interaction.settings(**(interaction_config or {"mode": "auto"}))
         secondary = secondary_config(provider, secondary)
         if not goal.strip():
@@ -202,8 +203,11 @@ class RunEngine:
             raise ValueError("Minimum improvement must be a finite nonnegative difference in the metric's units.")
         if existing := self.store.started(provider, conversation, command_id):
             requested = evaluation
-            if evaluation and "timeout_seconds" in (existing.get("evaluation") or {}):
-                requested = {"timeout_seconds": None, **evaluation}
+            saved = existing.get("evaluation") or {}
+            if evaluation and "timeout_seconds" in saved:
+                requested = {"timeout_seconds": None, **requested}
+            if evaluation and "runner" in saved:
+                requested = requested | {"runner": evaluation_runner}
             if (existing["goal"] != goal or existing["evaluation"] != requested
                     or study_language(existing) != language
                     or existing.get("initial_interaction", interaction.settings("auto")) != config
@@ -216,9 +220,9 @@ class RunEngine:
         if current in self.tasks:
             raise ValueError("This conversation already has a running study. Use research_status or research_steer.")
         run_id = uuid4().hex
-        # An absent key on disk means the legacy 300s contract. New runs use explicit null for no deadline.
+        # Pin the operator's runner for the whole study, including later verification commands.
         if evaluation:
-            evaluation = {"timeout_seconds": None, **evaluation}
+            evaluation = {"timeout_seconds": None, **evaluation, "runner": evaluation_runner}
             timeout = evaluation["timeout_seconds"]
             if timeout is not None and (not finite_number(timeout) or timeout <= 0):
                 raise ValueError("Provide a positive finite evaluation timeout or omit it.")
@@ -522,6 +526,8 @@ class RunEngine:
             raise ValueError("Configure an independent evaluation before verifying a candidate.")
         details = {"kind": kind, "reference_attempt_id": source["id"], "reference_artifact": source["artifact"]}
         if evaluation is not None:
+            if "runner" in evaluation and evaluation["runner"] != stored_runner(primary):
+                raise ValueError("Keep the study's development evaluation runner for verification.")
             if (evaluation.get("mode") != primary["mode"]
                     or evaluation.get("direction", primary.get("direction", "maximize")) != primary.get("direction", "maximize")
                     or evaluation.get("metric", primary.get("metric")) != primary.get("metric")):
@@ -1212,8 +1218,8 @@ class RunEngine:
                                        "error": f"Protected evaluation input missing or changed: {name}"}
         workspace = await self.workspaces.prepare(run["id"], f"evaluate-{attempt_id}", digest)
         try:
-            result = await evaluate_project(shutil.which("codex"), workspace, evaluation,
-                                            observation_id, attempt_id, evaluation.get("timeout_seconds", 300))
+            result = await evaluate_project(workspace, evaluation, observation_id, attempt_id,
+                                            evaluation.get("timeout_seconds", 300))
         except SandboxError as exc:
             return identity | {"outcome": "execution_error", "score": None, "failure_kind": "evaluator_unavailable",
                                "error": str(exc)}
@@ -1274,7 +1280,7 @@ class RunEngine:
             overrides += AUTH_OVERRIDES[run["secondary"]["provider"]]
         env = dict.fromkeys(overrides, "")
         env["CLAUDECODE"] = ""
-        # Match the evaluator's cache location without granting access to the user's uv cache.
+        # Keep uv's cache inside each workspace, as in development evaluation.
         env["UV_CACHE_DIR"] = str(workspace / ".uv-cache")
         system = COORDINATOR_PROMPT if coordinator else EXECUTOR_PROMPT
         if coordinator and run.get("secondary"):

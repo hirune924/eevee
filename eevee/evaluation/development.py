@@ -3,12 +3,38 @@
 import json
 import math
 import os
+import shutil
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 
 from .artifacts import protected_inputs
 from .sandbox import ExperimentError, SandboxError, capture
+
+
+DEFAULT_RUNNER = "local"
+SANDBOX_RUNNER = "codex-sandbox"
+RUNNERS = (DEFAULT_RUNNER, SANDBOX_RUNNER)
+
+
+def validate_runner(runner: str) -> str:
+    if runner not in RUNNERS:
+        raise ValueError(f"Choose a development evaluation runner from {', '.join(RUNNERS)}.")
+    return runner
+
+
+def stored_runner(evaluation: dict) -> str:
+    # Before runner selection every saved evaluation used the offline sandbox.
+    return validate_runner(evaluation.get("runner", SANDBOX_RUNNER))
+
+
+def _sandbox_command(workspace: Path, argv: list[str]) -> list[str]:
+    codex = shutil.which("codex")
+    if codex is None:
+        raise SandboxError("The selected codex-sandbox evaluation runner requires Codex CLI.")
+    config = 'permissions.eevee-project={filesystem={":root"="read",' + json.dumps(str(workspace)) + (
+        '="write"},network={enabled=false}}')
+    return [codex, "sandbox", "-P", "eevee-project", "-C", str(workspace), "-c", config, "--", *argv]
 
 
 @dataclass(frozen=True)
@@ -25,23 +51,25 @@ class ProjectObservation:
     summary: str | None = None
 
 
-async def evaluate_project(codex: str | None, workspace: Path, evaluation: dict, observation_id: str,
+async def evaluate_project(workspace: Path, evaluation: dict, observation_id: str,
                            node: str, timeout: float | None) -> ProjectObservation:
     command = evaluation.get("command")
     if not command:
         return ProjectObservation(observation_id, node, "unscored")
-    if codex is None:
-        raise SandboxError("Install Codex CLI to run a project evaluator")
-    env = {key: value for key, value in os.environ.items() if key in {
+    argv = ["/bin/sh", "-c", command]
+    inherited = {
         "HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "UV_PYTHON_INSTALL_DIR"
-    }}
+    }
+    if stored_runner(evaluation) == SANDBOX_RUNNER:
+        argv = _sandbox_command(workspace, argv)
+    else:
+        inherited.update({"SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"})
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+            inherited.update((key, key.lower()))
+    env = {key: value for key, value in os.environ.items() if key in inherited}
     env.update({"UV_CACHE_DIR": str(workspace / ".uv-cache"), "PYTHONDONTWRITEBYTECODE": "1"})
-    config = 'permissions.eevee-project={filesystem={":root"="read",' + json.dumps(str(workspace)) + (
-        '="write"},network={enabled=false}}')
     try:
-        result = await capture([codex, "sandbox", "-P", "eevee-project", "-C", str(workspace),
-                                "-c", config, "--", "/bin/sh", "-c", command],
-                               cwd=workspace, env=env, timeout=timeout, output_limit=2 * 1024 * 1024)
+        result = await capture(argv, cwd=workspace, env=env, timeout=timeout, output_limit=2 * 1024 * 1024)
     except TimeoutError:
         message = "Evaluator timed out." if timeout is None else f"Evaluator timed out after {timeout:g}s."
         return ProjectObservation(observation_id, node, "execution_error",
@@ -114,4 +142,8 @@ def evaluation_contract_id(evaluation, manifest):
         "split": evaluation.get("split"), "timeout_seconds": evaluation.get("timeout_seconds", 300),
         "protected": protected_inputs(manifest, evaluation.get("protected_paths", ())),
     }
+    # Preserve the original sandbox contract hash for resumption and result reuse.
+    runner = stored_runner(evaluation)
+    if runner != SANDBOX_RUNNER:
+        contract["runner"] = runner
     return sha256(json.dumps(contract, ensure_ascii=False, sort_keys=True).encode()).hexdigest()

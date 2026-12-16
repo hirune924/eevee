@@ -170,7 +170,6 @@ class RunServiceTests(unittest.IsolatedAsyncioTestCase):
                     yield SimpleNamespace(id="coordinator", model="coordinator-model", run=run)
 
             with (patch("eevee.research.engine.cli", return_value="fake"),
-                  patch("eevee.research.engine.shutil.which", return_value="fake"),
                   patch("eevee.evaluation.development.capture", capture)):
                 engine = RunEngine(project, root, root / "study.sock", opener)
                 try:
@@ -507,7 +506,6 @@ class RunServiceTests(unittest.IsolatedAsyncioTestCase):
 
             config = Evaluation(command="uv run python evaluate.py", mode="observations").model_dump(exclude_none=True)
             with (patch("eevee.research.engine.cli", return_value="fake"),
-                  patch("eevee.research.engine.shutil.which", return_value="codex"),
                   patch("eevee.evaluation.development.capture", side_effect=capture)):
                 engine = RunEngine(project, root, root / "unused.sock", opener)
                 try:

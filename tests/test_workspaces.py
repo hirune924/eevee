@@ -91,7 +91,7 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
                     return await session.run(prompt)
                 yield SimpleNamespace(id=session.id, run=execute)
 
-        async def evaluate(_codex, workspace, _evaluation, _obs, key, _timeout):
+        async def evaluate(workspace, _evaluation, _obs, key, _timeout):
             self.paths.append(workspace)
             self.assertFalse((workspace / ".git").exists())
             self.assertFalse((workspace.parent / key).exists())
@@ -194,7 +194,7 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
         old.mkdir(parents=True)
         (old / "unsaved").write_text("keep")
 
-        async def evaluate(_codex, workspace, *_args):
+        async def evaluate(workspace, *_args):
             self.paths.append(workspace)
             entered.set()
             await asyncio.Future()

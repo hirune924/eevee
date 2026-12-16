@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from contextlib import asynccontextmanager
@@ -133,6 +134,71 @@ class StudyContextTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(again["id"], run["id"])
                 self.assertNotEqual(evaluation_contract_id(run["evaluation"], {}), old)
                 await self.engine.tasks.pop(run["id"])
+
+    async def test_claude_only_study_measures_saved_copies_and_reproduces_locally(self):
+        engine = self.engine
+        (self.project / "value").write_text("1\n")
+        (self.project / "eval.sh").write_text("read score < value; echo 99 > value; echo \"$score\"\n")
+        command = {"mode": "number", "command": ". ./eval.sh", "protected_paths": ["eval.sh"]}
+        calls = []
+
+        @asynccontextmanager
+        async def session(options, _events):
+            calls.append(options.cli)
+
+            async def execute(_prompt):
+                if "hypothesis_run" not in options.allowed_tools:
+                    (Path(options.cwd) / "value").write_text("2\n")
+                    return NativeResult(text="Changed the candidate.")
+                key = next(iter(engine.tasks))
+                trial = engine.delegate(key, "Try a change", reason="Check the result.")
+                await engine.workers[trial["id"]]
+                repeat = engine.reproduce(key, trial["id"], "Verify the saved candidate.")
+                await engine.workers[repeat["id"]]
+                return NativeResult(stop_reason="interrupted")
+
+            yield SimpleNamespace(id=Path(options.cwd).name, run=execute)
+
+        engine.opener = session
+        engine.history.available = False
+        cli = self.root / "claude"
+        cli.touch(mode=0o700)
+        with patch.dict(os.environ, PATH=str(self.root)):
+            run = engine.start("claude", "chat", "start", "Check saved copies", None, command)
+            await engine.tasks[run["id"]]
+        state = engine.state(run["id"])
+        self.assertEqual(state["run"]["status"], "paused", state["run"].get("error"))
+        self.assertEqual(state["run"]["evaluation"]["runner"], "local")
+        self.assertEqual(state["run"]["baseline_observation"]["score"], 1)
+        self.assertEqual([row["observation"]["score"] for row in state["attempts"]], [2, 2])
+        self.assertEqual(calls, [str(cli), str(cli)])
+        self.assertEqual((self.project / "value").read_text(), "1\n")
+
+    async def test_service_pins_evaluation_runner_for_retries_and_verification(self):
+        engine = self.engine
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=Service(engine).app()),
+                                     base_url="http://eevee") as client:
+            settings = {"provider": "claude", "evaluation_runner": "codex-sandbox"}
+            bad = await client.post("/v1/channels", json=settings | {"evaluation_runner": "unknown"})
+            self.assertEqual(bad.status_code, 400)
+            channel = (await client.post("/v1/channels", json=settings)).json()
+            client.headers["Authorization"] = "Bearer " + channel["channel"]
+            binding = (await client.post("/v1/bind", json={"session_id": "chat", "cwd": str(self.project)})).json()
+            cfg = {"mode": "number", "command": "check"}
+            payload = {"operation": "start", "command_id": "start", "context_ref": binding["context_ref"],
+                       "goal": "Inspect", "evaluation": cfg | {"runner": "local"}}
+            with patch.object(engine, "coordinate", return_value=None):
+                run = (await client.post("/v1/interface", json=payload)).json()
+                await engine.tasks[run["id"]]
+                retry = (await client.post("/v1/interface", json=payload)).json()
+                self.assertEqual(retry["id"], run["id"])
+        self.assertEqual(run["evaluation"]["runner"], "codex-sandbox")
+        run["baseline"] = engine.artifacts.save(self.project)
+        source = {"id": "trial", "artifact": run["baseline"]}
+        verification = engine.verification(run, "reproduction", source, cfg | {"split": "other"})
+        self.assertEqual(verification["evaluation"]["runner"], "codex-sandbox")
+        with self.assertRaisesRegex(ValueError, "runner"):
+            engine.verification(run, "ablation", source, cfg | {"runner": "local"})
 
     async def test_scout_reads_other_branches_and_history_without_copying_reports(self):
         engine = self.engine

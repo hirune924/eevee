@@ -87,9 +87,10 @@ sequenceDiagram
 - [strategy.py](../eevee/research/strategy.py) は投資、未検討案、共通前提や見直しの契機を提示する。Coordinatorが委任を選ぶと、判断の本文を `strategy_change.decisions` に、試行をその版への参照とともに同一トランザクションで保存する。複数の委任で同じ `decision_id` と `decision_version` を使える。同じ送信を再試行する際は `request_id` を再利用する。
 - [engine.py](../eevee/research/engine.py) が未送信を保存し、Executorの起動前に実行中を記録する。サービスの中断後は明示的な再開時に未送信分の指示や引用を再確認する。実行の有無を判別できない仕事は `unknown` として残す。
 - [plans.py](../eevee/research/plans.py) は進行中の仕事と過去の類似試行を検索する。CoordinatorとExecutorは `experiment_plans` で読める。ExecutorのMCPから記録できるのは、セッションに紐付いた実行中の試行に対する `experiment_plan` のみ。ネイティブのツールは従来どおり使う。計画と方針の更新は [store.py](../eevee/research/store.py) のトランザクションで版を確認して追記する。類似度による自動却下はしない。
-- 開発採点の時間制限は新規研究では指定がなければ `null` として保存する。旧台帳でキー自体がない場合は当時の300秒として評価契約を照合する。採点専用の隔離とAgentの権限は独立している。
+- [開発評価](../eevee/evaluation/development.py)は研究サービスが保存済みの候補のコピーで実行する。CLI が選んだ実行方式をチャネルから研究の `evaluation.runner` に保存し、追試や再開でも維持する。新規研究の既定は `local`。旧台帳で実行方式がない場合は `codex-sandbox` を使う。[保持評価](../eevee/evaluation/holdout.py)は開発評価の設定にかかわらず予測プロセスを隔離する。
+- 開発採点の時間制限は新規研究では指定がなければ `null` として保存する。旧台帳でキー自体がない場合は当時の300秒として評価契約を照合する。
 - `agents/session.py` が各プロバイダーの共通契約。プロバイダー固有の起動設定と応答形式は各アダプターに置く。研究方針は `research/prompts.py` とCoordinatorの判断が担う。
 - [research/selection.py](../eevee/research/selection.py) は直接の改善幅・確度と任意の `decision_value`（結果が後続の判断に与える価値）から優先候補を示す。旧版の `cost` と `expected_cost` は比較に使わない。比較とCoordinatorの再判断では、提出済みの異なる成果物、Executorが報告した手法、調査や承認の待ち状況を研究記録から復元する。見積もりは比較時だけ使い、選択理由、対案、見直し条件を既存の判断記録に残す。最良値の履歴には同じ評価条件の結果を使う。
-- 開発評価はコマンド、比較方向、タイムアウト、保護入力を評価契約に紐付ける。ハッシュの組み立て方と観測フィールドは、旧ランとの照合にも使う。
+- 開発評価は実行方式、コマンド、比較方向、タイムアウト、保護入力を評価契約に紐付ける。`codex-sandbox` の場合は実行方式をハッシュの入力から省き、旧台帳の評価契約と照合できるようにする。
 - `.eevee/service/runs.sqlite3`、スナップショット、MCPツール名、子プロセスが起動する `eevee.run_bridge` と `eevee.run_service` は既存の会話と研究を引き継ぐための境界。
 - プロジェクト、評価器、評価用データは利用者が用意する。テストでは一時ディレクトリで小さな作業コピーと評価契約を作る。
