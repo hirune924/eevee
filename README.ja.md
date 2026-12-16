@@ -6,11 +6,11 @@
 
 Eevee は、期待した効果が得られなかった実験や未検証の対案も記録します。以前の分岐に戻って前提を問い直すことも、探索を自律的に進めさせることもできます。Claude Code と Codex は単独でも併用でも利用できます。
 
-[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [探索の仕組み](#探索の仕組み) · [ハイブリッド運用](#ハイブリッド運用) · [MIT ライセンス](LICENSE)
+[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [探索の仕組み](#探索の仕組み) · [ハイブリッド運用](#ハイブリッド運用) · [ドキュメント](docs/README.md) · [MIT ライセンス](LICENSE)
 
 ## 探索の仕組み
 
-Eevee は Claude Code と Codex の各セッションに、次のいずれかの役割を割り当てます。
+![Interface がユーザーの目的を Coordinator に伝え、相談を取り次ぎます。Coordinator は個別の作業環境で動く Executor に検証を依頼し、報告をもとに次の実験を選びます。](docs/images/agent-workflow.svg)
 
 | 役割 | 責務 |
 | --- | --- |
@@ -90,7 +90,7 @@ uv run --extra claude eevee --provider claude --secondary codex --lang ja --cwd 
 
 ## ドキュメントと開発
 
-[利用ガイド](docs/usage.md) · [探索戦略](RESEARCH_STRATEGY.md) · [モジュール設計](ARCHITECTURE.md) · [ロードマップ](ROADMAP.md)
+[ドキュメント一覧](docs/README.md) · [利用ガイド](docs/usage.md) · [研究設計](docs/research.md) · [モジュール設計](docs/architecture.md) · [ロードマップ](docs/roadmap.md)
 
 不具合の報告や改善提案は [Issues](https://github.com/hirune924/eevee/issues) へ。使用した CLI、モード、再現手順を添えてください。`.eevee/service/` のログを共有する前に機密情報を除いてください。
 

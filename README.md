@@ -6,11 +6,11 @@ Start with a codebase and a research question. From a single CLI session, you ca
 
 Eevee keeps a persistent record of the search, including negative results and untested alternatives. You can revisit an earlier branch, challenge an assumption, or leave the team to explore autonomously. Use either CLI on its own or combine both in one study.
 
-**English** · [日本語](README.ja.md)  |  [Quickstart](#quickstart) · [Research workflow](#research-workflow) · [Hybrid execution](#hybrid-execution) · [MIT License](LICENSE)
+**English** · [日本語](README.ja.md)  |  [Quickstart](#quickstart) · [Research workflow](#research-workflow) · [Hybrid execution](#hybrid-execution) · [Docs](docs/README.md) · [MIT License](LICENSE)
 
 ## Research workflow
 
-Eevee assigns three roles to native Claude Code and Codex sessions.
+![The Interface passes your goals to the Coordinator and relays questions back to you. The Coordinator assigns work to Executors and uses their findings to choose the next experiment.](docs/images/agent-workflow.svg)
 
 | Role | Responsibility |
 | --- | --- |
@@ -90,7 +90,7 @@ The Coordinator can request an independent assessment when progress stalls or se
 
 ## Documentation and development
 
-The [user guide](docs/usage.md), [search strategy](RESEARCH_STRATEGY.md), [architecture](ARCHITECTURE.md), and [roadmap](ROADMAP.md) are currently in Japanese.
+The [documentation index](docs/README.md) links to the [user guide](docs/usage.md), [research design](docs/research.md), [architecture](docs/architecture.md), and [roadmap](docs/roadmap.md). The detailed guides are in Japanese.
 
 Report bugs and propose improvements in [Issues](https://github.com/hirune924/eevee/issues). Include the CLI, mode, and steps to reproduce the issue. Remove sensitive information before sharing logs from `.eevee/service/`.
 

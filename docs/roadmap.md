@@ -1,5 +1,7 @@
 # Eeveeの開発ロードマップ
 
+[ドキュメント一覧](README.md)
+
 ## 実装済み
 
 - **P0** 基準を診断し、仮説と評価条件、先行観測をExecutorに渡す。実装失敗や悪化の理由と成果物を保存し、修復や次の枝に使う。
@@ -7,15 +9,15 @@
 - **P2** 同じ成果物の再現確認、対照付き実験、候補固定後の保持評価を行う。
 - **P3** 検証の問いと評価契約を含む重複判定を行い、決定論的な評価の再利用元を記録する。
 
-CodexとClaude CodeをInterface、Coordinator、Executorとして起動する現行経路に統合した。[起動手順](README.md) · [実装の境界](ARCHITECTURE.md) · [探索の設計](SEARCH_PLAN.md)
+CodexとClaude CodeをInterface、Coordinator、Executorとして起動する現行経路に統合した。[起動手順](../README.ja.md#クイックスタート) · [実装の境界](architecture.md) · [P0〜P3 の実装計画](history/search-plan.md)
 
 ## P4　実装済みの研究設計
 
-[現行からの変更点](RESEARCH_ARCHITECTURE.md#overview) · [実装順と確認方法](RESEARCH_ARCHITECTURE.md#delivery) · [自己レビュー](RESEARCH_ARCHITECTURE_REVIEW.md)
+[現行からの変更点](research.md#overview) · [実装順と確認方法](research.md#delivery) · [自己レビュー](history/design-review.md)
 
 1. **A　次の仕事を選び、その場で委任する。** Coordinatorが未調査の問いと既存の枝を比較する。選択理由は一度だけ保存し、再送や再開による二重発注を防ぐ。
 2. **B　結果を次の判断に返す。** 普通の結果は試行のレビューで完結する。ほかの仕事にも効く発見は地図の該当箇所を直し、反例や訂正を関連する判断に届ける。
-3. **C　[研究Wiki](RESEARCH_ARCHITECTURE.md#viewer) を人とAgentが同じ順序で読む。** 解法の地図から必要な詳細ページと根拠へ進む。説明や根拠の更新はトップにも反映し、再分類後もリンク、実験の系譜と投資の総量を保つ。
+3. **C　[研究Wiki](research.md#viewer) を人とAgentが同じ順序で読む。** 解法の地図から必要な詳細ページと根拠へ進む。説明や根拠の更新はトップにも反映し、再分類後もリンク、実験の系譜と投資の総量を保つ。
 
 当面は実課題の序盤の記録を読み、視野が狭まった箇所を直す。数件の委任を確認するのは開発時のレビューのためであり、探索に試行数の上限を設けない。
 

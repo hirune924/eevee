@@ -1,12 +1,14 @@
 # Eevee の探索戦略をどう設計するか
 
+[ドキュメント一覧](../README.md)
+
 探索戦略と実装状況　2026年12月15日　p3.9
 
-現在の設計は [研究アーキテクチャ](RESEARCH_ARCHITECTURE.md) を参照。ここではp3.9時点の判断と実装を記録する。
+現在の設計は [研究アーキテクチャ](../research.md) を参照。ここではp3.9時点の判断と実装を記録する。
 
 **Coordinator が選ぶ単位を「次にどの実験をするか」から「どの可能性に、何が分かるまで取り組むか」に広げる。** ひとつの方針が調査、実装、修復、比較をまたいで続くようにする。個々の実験の成否だけで次の投資先が決まらないようにする。
 
-この文書は設計意図と検証方法をまとめたもの。p3.9 では関連分野を調べてから実験を選ぶ手順を導入し、解法の地図を仮説木の上位に組み込んだ。第4節と第5節に実際に自動化した範囲、第8節に実験で確かめる項目を示す。モジュールの境界は [ARCHITECTURE.md](ARCHITECTURE.md) を参照。
+この文書は設計意図と検証方法をまとめたもの。p3.9 では関連分野を調べてから実験を選ぶ手順を導入し、解法の地図を仮説木の上位に組み込んだ。第4節と第5節に実際に自動化した範囲、第8節に実験で確かめる項目を示す。モジュールの境界は [モジュール設計](../architecture.md) を参照。
 
 ## 1. 方針と実験を別の時間軸で扱う
 
@@ -218,15 +220,15 @@ Coordinator が研究全体の方針を更新し、各 Executor が自分の試�
 
 | 境界 | 役割 |
 | --- | --- |
-| [research/strategy.py](eevee/research/strategy.py) | 方針変更から地図と現在の問いを復元する。観測、提案、稼働中の仕事から見直しの理由を返す。Agent起動やDB書き込みは行わない |
-| [research/solution_map.py](eevee/research/solution_map.py) | 分野と解法を仮説木に展開する。共通作業と分類前の調査を分けて表示し、同じ試行を複数の分野に重複計上しない |
-| [research/plans.py](eevee/research/plans.py) | 進行中の作業と過去の計画を検索し、類似点、条件差、結果と疑問を返す |
-| [research/context.py](eevee/research/context.py#L61)・[prompts.py](eevee/research/prompts.py#L188) | 課題の要点、最新の変更、保留理由、進行中の仕事を役割別に組み立てる。方針見直しの問いは必要時に差し込む。毎回すべての参考手順を読ませない |
-| [research/selection.py](eevee/research/selection.py#L22) | 具体案の比較に徹する。異種の行動を数値順位に混ぜない。現行の停滞・重複検知は方針再検討への入力にする |
-| [research/engine.py](eevee/research/engine.py#L197)・[store.py](eevee/research/store.py#L67) | 同じ研究の参照検証、変更履歴の保存、委任の重複防止、観測配信、復旧を担当する。実行ループはここに一本化 |
-| [run_bridge.py](eevee/run_bridge.py#L246)・[run_service.py](eevee/run_service.py#L163) | Coordinator に `strategy_update` を追加。既存の `tree_read` と `research_status` に方針・保留・未検討案の概要を追加し、詳細はIDで取得する |
-| [agents](eevee/agents/)・[evaluation](eevee/evaluation/) | 通常のネイティブセッションと評価の境界を維持。探索方針をプロバイダー固有の実装や採点器に入れない |
-| [viewer](eevee/viewer/) | 同じ読み取り処理から、方向別の根拠・作業、仮説木、コードの系譜を相互にたどれるようにする。過去の選択理由を表示時に作り直さない |
+| [research/strategy.py](../../eevee/research/strategy.py) | 方針変更から地図と現在の問いを復元する。観測、提案、稼働中の仕事から見直しの理由を返す。Agent起動やDB書き込みは行わない |
+| [research/solution_map.py](../../eevee/research/solution_map.py) | 分野と解法を仮説木に展開する。共通作業と分類前の調査を分けて表示し、同じ試行を複数の分野に重複計上しない |
+| [research/plans.py](../../eevee/research/plans.py) | 進行中の作業と過去の計画を検索し、類似点、条件差、結果と疑問を返す |
+| [research/context.py](../../eevee/research/context.py#L61)・[prompts.py](../../eevee/research/prompts.py#L188) | 課題の要点、最新の変更、保留理由、進行中の仕事を役割別に組み立てる。方針見直しの問いは必要時に差し込む。毎回すべての参考手順を読ませない |
+| [research/selection.py](../../eevee/research/selection.py#L22) | 具体案の比較に徹する。異種の行動を数値順位に混ぜない。現行の停滞・重複検知は方針再検討への入力にする |
+| [research/engine.py](../../eevee/research/engine.py#L197)・[store.py](../../eevee/research/store.py#L67) | 同じ研究の参照検証、変更履歴の保存、委任の重複防止、観測配信、復旧を担当する。実行ループはここに一本化 |
+| [run_bridge.py](../../eevee/run_bridge.py#L246)・[run_service.py](../../eevee/run_service.py#L163) | Coordinator に `strategy_update` を追加。既存の `tree_read` と `research_status` に方針・保留・未検討案の概要を追加し、詳細はIDで取得する |
+| [agents](../../eevee/agents/)・[evaluation](../../eevee/evaluation/) | 通常のネイティブセッションと評価の境界を維持。探索方針をプロバイダー固有の実装や採点器に入れない |
+| [viewer](../../eevee/viewer/) | 同じ読み取り処理から、方向別の根拠・作業、仮説木、コードの系譜を相互にたどれるようにする。過去の選択理由を表示時に作り直さない |
 
 方針の意味を決めるのは Coordinator。エンジンは参照の整合性、実行状態、重複、依存する観測の変更を扱う。「この条件で検証は十分か」「別案が本当に異なるか」という内容の判断は、根拠とともに残す。具体的な呼び出しは次のように変わる。
 
@@ -285,7 +287,7 @@ Coordinator が研究全体の方針を更新し、各 Executor が自分の試�
 
 ### p3.9当時の評価案
 
-以下は検討時の記録。複数版を繰り返し比較する案は保留し、今後は [序盤の探索を確認する方針](RESEARCH_ARCHITECTURE.md#delivery) を使う。
+以下は検討時の記録。複数版を繰り返し比較する案は保留し、今後は [序盤の探索を確認する方針](../research.md#delivery) を使う。
 
 - **機能の確認。** 既存の試行記録と人工的な欠測・反証・並行完了を使い、時点別の再構成を検証する。古い events だけでは当時の文章やAgentの知識全体までは復元できない。未確認の箇所は未確認とする。
 - **比較。** p3.7、方針と委任だけを変えた版、見直しを自動化した版を分ける。同じ依頼・権限・検索条件・初期成果物・評価条件で、途中で解法を教えずに比較する。過去の p3.6 の制約は持ち込まない。
@@ -300,4 +302,4 @@ Coordinator が研究全体の方針を更新し、各 Executor が自分の試�
 
 ### 参照範囲
 
-参考実装のリンクは確認したコミットに固定した。Skill とプロンプトの記述は Agent への指示であり、動作や優位性の保証ではない。役割別の初期情報と方針の記録は、当初の設計資料「探索委任と知識管理」にも対応する。実装済みの P0〜P3 は [既存の計画](SEARCH_PLAN.md) を参照。Titanic の再集計対象は研究 `27822289fffe40cb9ae26c9df5165824`。この設計のために研究を再開したり、探索中のAgentに指示を出したりしていない。
+参考実装のリンクは確認したコミットに固定した。Skill とプロンプトの記述は Agent への指示であり、動作や優位性の保証ではない。役割別の初期情報と方針の記録は、当初の設計資料「探索委任と知識管理」にも対応する。実装済みの P0〜P3 は [既存の計画](search-plan.md) を参照。Titanic の再集計対象は研究 `27822289fffe40cb9ae26c9df5165824`。この設計のために研究を再開したり、探索中のAgentに指示を出したりしていない。
