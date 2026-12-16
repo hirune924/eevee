@@ -87,10 +87,10 @@ class RunFinalTests(unittest.IsolatedAsyncioTestCase):
                                              json={"operation": operation, "context_ref": binding, **payload})
 
                 self.assertEqual((await interface("freeze", attempt_id="candidate")).status_code, 400)
-                engine.propose_conclusion("study", "Verified on dev.", True, "goal_met", ["candidate"],
+                engine.propose_conclusion("study", "Verified on dev.", False, "progress", ["candidate"],
                                           candidate_attempt_id="candidate")
                 run = engine.lookup("run", "study")
-                engine.put("run", run | {"status": "completed", "conclusion": run["conclusion_proposal"]})
+                engine.put("run", run | {"status": "paused"})
                 frozen = (await interface("freeze")).json()
                 self.assertEqual(frozen["status"], "frozen")
                 self.assertEqual(frozen["candidate"], candidate["artifact"])

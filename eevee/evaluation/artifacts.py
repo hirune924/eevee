@@ -7,23 +7,54 @@ import stat
 from hashlib import file_digest, sha256
 from pathlib import Path
 from posixpath import dirname, join, normpath
-from shutil import copyfile
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
+
+from .copies import copy_private
 
 
 EXCLUDED = {".git", ".eevee", ".venv", ".uv-cache", "__pycache__", "node_modules", ".pytest_cache", ".mypy_cache"}
+
+
+def file_hash(path: Path) -> str:
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def _walk_error(error):
+    # An unreadable directory must not silently disappear from a saved trial.
+    raise error
 
 
 class Snapshots:
     def __init__(self, artifacts: Path):
         self.root = artifacts / "project"
 
+    def _save_file(self, source: Path) -> str:
+        # Re-saving an unchanged dataset should not require its size in free space.
+        digest = file_hash(source)
+        obj = self.root / "objects" / digest
+        if obj.exists():
+            if obj.is_symlink() or file_hash(obj) != digest:
+                raise ValueError(f"Corrupt snapshot object for {source}")
+            return digest
+        staging = obj.with_name(f".pending-{uuid4().hex}")
+        try:
+            copy_private(source, staging)
+            staging.chmod(0o600)
+            if file_hash(staging) != digest:
+                raise ValueError(f"File changed during snapshot: {source}")
+            os.replace(staging, obj)
+        finally:
+            staging.unlink(missing_ok=True)
+        return digest
+
     def save(self, workspace: Path, *, exclude: Path | None = None) -> str:
         objects, manifests = self.root / "objects", self.root / "manifests"
         objects.mkdir(parents=True, exist_ok=True)
         manifests.mkdir(parents=True, exist_ok=True)
         entries = {}
-        for base, dirs, files in os.walk(workspace, followlinks=False):
+        for base, dirs, files in os.walk(workspace, followlinks=False, onerror=_walk_error):
             parent = Path(base)
             dirs[:] = [name for name in dirs if name not in EXCLUDED and parent / name != exclude]
             for name in (*dirs, *files):
@@ -34,26 +65,12 @@ class Snapshots:
                 mode = path.lstat().st_mode
                 if stat.S_ISLNK(mode):
                     link = os.readlink(path)
-                    if not Path(link).is_absolute() and path.resolve().is_relative_to(workspace):
+                    if not Path(link).is_absolute() and path.resolve().is_relative_to(workspace.resolve()):
                         entries[key] = {"link": link}
                 elif stat.S_ISDIR(mode):
                     entries[key] = {"dir": True}
                 elif stat.S_ISREG(mode):
-                    with path.open("rb") as stream:
-                        digest = sha256()
-                        with NamedTemporaryFile(dir=objects, delete=False) as temporary:
-                            try:
-                                while block := stream.read(1024 * 1024):
-                                    digest.update(block)
-                                    temporary.write(block)
-                                temporary.flush()
-                                temporary.close()
-                                key_hash = digest.hexdigest()
-                                if not (objects / key_hash).exists():
-                                    os.replace(temporary.name, objects / key_hash)
-                            finally:
-                                Path(temporary.name).unlink(missing_ok=True)
-                    entries[key] = {"blob": key_hash, "mode": mode & 0o777}
+                    entries[key] = {"blob": self._save_file(path), "mode": mode & 0o777}
         data = json.dumps(entries, ensure_ascii=False, sort_keys=True).encode()
         digest = sha256(data).hexdigest()
         with NamedTemporaryFile(dir=manifests, delete=False) as temporary:
@@ -63,6 +80,7 @@ class Snapshots:
                 os.replace(temporary.name, manifests / f"{digest}.json")
             finally:
                 Path(temporary.name).unlink(missing_ok=True)
+        self.manifest(digest)
         return digest
 
     def manifest(self, digest: str) -> dict:
@@ -83,10 +101,9 @@ class Snapshots:
                 path.mkdir(parents=True, exist_ok=True)
             elif "blob" in entry:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                copyfile(self.root / "objects" / entry["blob"], path)
-                with path.open("rb") as stream:
-                    if file_digest(stream, "sha256").hexdigest() != entry["blob"]:
-                        raise ValueError(f"Project snapshot file was modified: {key}")
+                copy_private(self.root / "objects" / entry["blob"], path)
+                if file_hash(path) != entry["blob"]:
+                    raise ValueError(f"Project snapshot file was modified: {key}")
                 path.chmod(entry["mode"])
         for key, entry in entries.items():
             if "link" in entry:

@@ -14,6 +14,20 @@ class Usage:
 
 
 @dataclass(frozen=True)
+class ContextWindow:
+    """Occupancy of one live conversation, independent of cumulative billing counters."""
+
+    used: int
+    capacity: int
+
+    @classmethod
+    def read(cls, used, capacity):
+        if type(used) is int and used >= 0 and type(capacity) is int and capacity > 0:
+            return cls(used, capacity)
+        return None
+
+
+@dataclass(frozen=True)
 class Interaction:
     client: str
     name: str
@@ -64,6 +78,11 @@ class SessionEvents:
     request: Callable[[Interaction], Awaitable[Decision]]
     text: Callable[[str], None]
     progress: Callable[[str], None]
+    activity: Callable[[dict[str, Any]], None] | None = None
+    # Providers can report a running thread total before a turn finishes.
+    usage_total: Callable[[Usage], None] | None = None
+    # Some native defaults are only known on the first assistant message.
+    model_resolved: Callable[[str], None] | None = None
 
 
 @dataclass
@@ -73,12 +92,17 @@ class NativeResult:
     model: str | None = None
     turns: int = 1
     stop_reason: str = "finished"
+    context_compacted: bool = False
 
 
 class NativeSession(Protocol):
     id: str
 
     async def run(self, prompt: str) -> NativeResult: ...
+
+    async def context_window(self) -> ContextWindow | None: ...
+
+    async def compact(self) -> NativeResult: ...
 
     async def steer(self, message: str) -> None: ...
 

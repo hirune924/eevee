@@ -2,6 +2,8 @@
 
 Eeveeは、通常のCodex・Claude Codeセッションに研究の役割を与え、仮説、実験結果、承認、成果物をプロジェクトごとに管理する。
 
+[研究設計](RESEARCH_ARCHITECTURE.md) に、解法の地図と仮説を同じ木で読み、観測を次の判断に使う流れをまとめた。
+
 | 層 | 実装 | 責務 |
 |---|---|---|
 | 起動と接続 | [cli.py](eevee/cli.py)、[transport.py](eevee/transport.py) | プロジェクトのサービスを起動し、通常のネイティブCLIにMCPとセッションフックを渡す |
@@ -9,18 +11,53 @@ Eeveeは、通常のCodex・Claude Codeセッションに研究の役割を与�
 | ネイティブセッション | [agents](eevee/agents/) | App Serverのstdio JSON-RPC、Claude Agent SDK、再開・中断・追加指示・承認応答の共通契約 |
 | 研究 | [research](eevee/research/) | 研究と試行の状態遷移、仮説木、観測の集約、停滞と重複の検知、SQLiteへの保存 |
 | 評価 | [evaluation](eevee/evaluation/) | スナップショットと入力のハッシュ、開発コマンドの採点、固定候補の保持評価 |
+| 研究ビューアー | [viewer](eevee/viewer/) | 別プロセスでSQLiteと成果物を読み取り、ローカルのブラウザに研究Wiki・仮説木・試行・履歴を表示する |
 
 ## 起動から観測まで
 
 1. `eevee run` が利用者のプロジェクトを選び、ローカルの研究サービスに接続する。ネイティブフックがInterfaceの会話IDをサービスへ登録する。
-2. InterfaceのMCP操作を受け、サービスが研究を開始する。Coordinatorは基準と観測を読み、仮説の登録、比較、委譲、枝刈りをMCPで行う。
-3. 研究エンジンが保存済みの成果物をExecutorの作業コピーに展開する。Executorはネイティブのツールで作業し、エンジンは候補と指定された評価コマンドの結果を記録する。
-4. Coordinatorが観測を見て次の実験や終了を判断する。同じ研究を再開すると、SQLiteの記録、保存済み成果物、ネイティブのセッションIDを使う。セッションが開けない場合は保存した知見からCoordinatorを再構成する。
+2. InterfaceのMCP操作を受け、サービスが研究を開始する。Coordinatorは基準と観測を読み、仮説の登録、比較、委譲、優先度の記録をMCPで行う。
+3. 研究エンジンが保存済みの成果物をExecutorの作業コピーに展開する。Executorは実験計画を同じ研究内で共有し、関連する試行を確認してネイティブのツールで作業する。エンジンは調査報告と提出候補を区別し、候補に対応する評価結果を記録する。
+4. Coordinatorが `review_attempt` で試行ごとの知見と疑う点を記録し、次の実験を選ぶ。条件を指定していない研究の報告は途中経過として保存する。同じ研究を再開すると、SQLiteの記録、保存済み成果物、ネイティブのセッションIDを使う。セッションが開けない場合は保存した知見からCoordinatorを再構成する。
 5. 保持セットを使う場合は利用者が候補を固定し、プロジェクト外の評価バンドルとともに `eevee run --finalize` を実行する。予測と採点は別プロセスで実行し、データと採点器のハッシュを評価契約に記録する。
+
+## CodexとClaude Codeの併用
+
+- `run.provider` と `run.model` はInterfaceとCoordinatorに使う。追加の `run.secondary` にサブのプロバイダー、モデル、依頼割合を保存する。指定のないモデルは、各プロバイダーのネイティブセッションから取得できた既定値を `run.resolved_models` に保存する。
+- [routing.py](eevee/research/routing.py) は、保存済みの担当件数から次のExecutorを決める。通常は次の1件を含めた目標件数とサブへの発注数の差が1件に達したらサブに割り当てる。新しい解法や独立調査は0.5件で先に回せる。継続実験では差が−0.5件以上1.5件未満なら元の担当を優先する。修復とアブレーションでは元の担当を維持する。割合0は通常の依頼をすべてメインに、1はすべてサブに割り当てる。
+- 担当と割り当て理由は委任のトランザクションで保存する。未送信の依頼も集計し、同一の `request_id` による再送や再開で再抽選しない。実行時は担当に対応するネイティブセッションを開き、モデルや承認の適用先を分ける。固定成果物の再採点にはExecutorを割り当てない。
+- `delegate(purpose="strategy_review")` では、サブのExecutorが調査報告を返す。相談は通常の委任1件で、追加の常駐セッションは作らない。提案は観測の版に結び付け、Coordinatorが `review_attempt` と `strategy_update.decisions[].proposals` で判断を残す。ビューアーはその履歴から提案ごとの最新の判断を表示する。
+
+## 試行の保存と作業領域
+
+- [artifacts.py](eevee/evaluation/artifacts.py) はファイルの内容をSHA-256で識別し、パスと権限を含むマニフェストを保存する。評価、再開、差分表示の基準はこのID。変更のないデータは再書き込みを省き、保存済みオブジェクトの整合性を確認する。[copies.py](eevee/evaluation/copies.py) はmacOSの `clonefile`、Linuxの `FICLONE`、通常の独立コピーを使い分ける。作業ファイルと保存物のハードリンクは作らない。
+- [history.py](eevee/research/history.py) は保存したファイルからコードの履歴を組み立てる。研究ごとに `refs/heads/<研究ID>/baseline` と `refs/heads/<研究ID>/<試行ID>` をEevee専用のローカルGitに作る。親コミットは試行の `parent` から選ぶ。既存の研究では、最初に使う過去のスナップショットを起点として取り込む。Gitがない場合も成果物と観測は保存できる。
+- Executorは作業コピー内の独立したGitに一時的なHEADとインデックスを持つ。Gitの `objects/info/alternates` でEeveeの履歴を参照し、試行のたびに履歴を複製する必要をなくす。既存のGit設定やフィルターによる変換を避けるため、展開時はスナップショットから実ファイルを復元し、`git read-tree` でインデックスだけを作る。採点用コピーにGit管理情報を渡さない。
+- [workspaces.py](eevee/research/workspaces.py) はサービスが今回作ったディレクトリを識別する。Executorの保存成功を台帳に記録してから作業コピーを回収する。保存失敗時は `retained_workspace` を記録する。採点用は例外や中断でも回収する。既存の作業場所や作業中に別のディレクトリへ置き換えられたパスには削除処理を行わない。
 
 ## 変更時に確認する境界
 
+- [interaction.py](eevee/research/interaction.py) は研究単位の対話モード、相談間隔、回答待ちを扱う。Interfaceの `research_start` はPlanを既定とし、モード指定のない旧サービスリクエストと既存の研究はAutoとして扱う。Interfaceだけが `research_mode` でモードを変え、`research_steer` で相談への返答や追加指示を渡す。通常の権限確認は引き続き `research_review` が扱う。
+- Coordinatorの `consult_user` は、現在の対話設定の版と照合してから相談を保存する。`run.interaction` には現在の設定、直近の相談、未回答の質問を持たせる。相談と返答はSQLiteの `consultation` レコードに残し、研究の更新とイベントを同時に書き込む。`research_watch` がイベントを拾い、`research_status(detail=true)` から全履歴を取得できる。
+- 待機ループはExecutorの終了、Interfaceからの指示、次の相談時刻で起きる。Planと明示的なレビュー待ちは発注時にも検査する。既存のExecutorを止めず、モード切替自体を試行数や追加指示に数えない。質問に仮説IDがある場合はその枝の発注を保留する。進捗報告は回答を待たない。
+
+- [context.py](eevee/research/context.py) は保存済みの証拠から研究の概要を作る。仮説の親と試行のコードの出発点を区別する。[briefs.py](eevee/research/briefs.py) は判断用メッセージと研究用MCPの表示を担当する。研究の記録、Interfaceの `research_status`、ビューアーはこの表示から独立している。
+- `DecisionFeed` はCoordinatorの会話ごとに前回の送信内容をメモリに保持する。利用者の依頼、全分野と解法の投資量、未解決の警告を引き続き示し、追加指示や進行中の計画は変更分を送る。解法や未実行の仮説は一覧全体で差分を取り、初回の表示範囲外にある更新も送る。研究の再開、Coordinatorの会話圧縮の通知、判断のやり直しで差分の起点を破棄する。ツールで読んでも起点は進まない。
+- [directions.py](eevee/research/directions.py) は `run.notes` の位置を1から始まる指示番号として扱う。Coordinatorだけが `directions_update` で明示した番号を除外・復帰できる。判断の理由と有効な番号は `direction_review` に記録し、同じトランザクションで研究に最新版を反映する。`previous` が古い更新は拒否し、`through` より後の追加指示は未整理のまま残す。試行を発注した時点の `user_revision` は原文の累計件数を使う。
+- [compaction.py](eevee/research/compaction.py) はCoordinatorの応答が終わり、Executorを待つ時点で現在の使用率と未処理の仕事を確認する。Codexでは直近の `last.totalTokens` と `modelContextWindow`、Claude Codeでは `get_context_usage()` の `totalTokens` と `maxTokens` を使う。75%以上で一度依頼し、使用率が下がるまで繰り返さない。Codexの `thread/compact/start` はターン終了まで、Claude Codeの `/compact` は結果まで待つ。圧縮通知を確認した場合や失敗で履歴が不確かになった場合は差分の起点を破棄する。圧縮の使用量はCoordinatorに含める。
+- `tree_read` は枝、試行、Wiki索引を同じ `offset` でページ分けする。`view="live"` は進行状況、`view="decision"` は現在の指示と戦略、`view="directions"` は追加指示の原文の履歴、`view="wiki"` は索引または個別記事を返す。`tree_read(detail=true)` で全記録を取得できる。`hypothesis_evidence` と `research_evidence` は `attempt_id` で単一試行の原文、`include_history=true` で過去の要約も取得できる。
+- `hypothesis_compare` は比較対象全体で見積もりの優劣を判定してから、仮説と選択肢をページ分けする。明示した仮説と見積もり対象はページ外でも返す。複数の仮説が引用する同一試行の要約は応答内で一度だけ載せ、残りを試行IDで参照する。`detail=true` で比較対象と関連する証拠の詳細を返す。選択肢一覧の続きは `options.next_offset` を使う。
+- [usage.py](eevee/research/usage.py) は研究と担当とネイティブセッションの組ごとに `records` の `agent_usage` を更新する。Codexのスレッド累計は上書きし、Claudeの応答ごとの使用量は加算する。入力、キャッシュ作成、再利用、出力を分けて記録する。使用量の変化は観測の版や投資順位に影響しない。
+- [solution_map.py](eevee/research/solution_map.py) は `strategy_change` の履歴から研究分野と解法を仮説木の上位ノードとして復元する。地図上の主所属は `placements`、発想の由来は `origin_id`、コードの起点は試行の `parent` で区別する。関連リンクは投資量に加算しない。
+- [wiki.py](eevee/research/wiki.py) は同じノードIDから地図と詳細ページを組み立て、MCPとビューアーに返す。本文は `strategy_update.pages` で改訂する。問題・分野・解法の `hypothesis_summarize` もこの経路を使う。旧要約の根拠の版が不明ならそのまま表示する。
+- ページの `takeaway` は地図、仮説木、Coordinator、Executorで共有する。`markdown` は判断の根拠を説明する。本文の差し替え時に見立てが省略された場合、旧版の見立ては引き継がない。過去の本文に追記したことを確認できる場合は直近の追記を表示し、全文と各版も残す。
+- [evidence.py](eevee/research/evidence.py) は観測、レビュー、計画、ページを版つきで参照し、現行版との差分を求める。観測とレビューは訂正時に旧本文を保存する。ある判断が確認した版は他の判断に波及しない。
+- [strategy.py](eevee/research/strategy.py) は投資、未検討案、共通前提や見直しの契機を提示する。Coordinatorが委任を選ぶと、判断の本文を `strategy_change.decisions` に、試行をその版への参照とともに同一トランザクションで保存する。複数の委任で同じ `decision_id` と `decision_version` を使える。同じ送信を再試行する際は `request_id` を再利用する。
+- [engine.py](eevee/research/engine.py) が未送信を保存し、Executorの起動前に実行中を記録する。サービスの中断後は明示的な再開時に未送信分の指示や引用を再確認する。実行の有無を判別できない仕事は `unknown` として残す。
+- [plans.py](eevee/research/plans.py) は進行中の仕事と過去の類似試行を検索する。CoordinatorとExecutorは `experiment_plans` で読める。ExecutorのMCPから記録できるのは、セッションに紐付いた実行中の試行に対する `experiment_plan` のみ。ネイティブのツールは従来どおり使う。計画と方針の更新は [store.py](eevee/research/store.py) のトランザクションで版を確認して追記する。類似度による自動却下はしない。
+- 開発採点の時間制限は新規研究では指定がなければ `null` として保存する。旧台帳でキー自体がない場合は当時の300秒として評価契約を照合する。採点専用の隔離とAgentの権限は独立している。
 - `agents/session.py` が各プロバイダーの共通契約。プロバイダー固有の起動設定と応答形式は各アダプターに置く。研究方針は `research/prompts.py` とCoordinatorの判断が担う。
+- [research/selection.py](eevee/research/selection.py) は直接の改善幅・確度と任意の `decision_value`（結果が後続の判断に与える価値）から優先候補を示す。旧版の `cost` と `expected_cost` は比較に使わない。比較とCoordinatorの再判断では、提出済みの異なる成果物、Executorが報告した手法、調査や承認の待ち状況を研究記録から復元する。見積もりは比較時だけ使い、選択理由、対案、見直し条件を既存の判断記録に残す。最良値の履歴には同じ評価条件の結果を使う。
 - 開発評価はコマンド、比較方向、タイムアウト、保護入力を評価契約に紐付ける。ハッシュの組み立て方と観測フィールドは、旧ランとの照合にも使う。
 - `.eevee/service/runs.sqlite3`、スナップショット、MCPツール名、子プロセスが起動する `eevee.run_bridge` と `eevee.run_service` は既存の会話と研究を引き継ぐための境界。
 - プロジェクト、評価器、評価用データは利用者が用意する。テストでは一時ディレクトリで小さな作業コピーと評価契約を作る。

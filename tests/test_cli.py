@@ -16,6 +16,7 @@ class StartupTests(unittest.TestCase):
             patch("eevee.cli.sys.stdin.isatty", return_value=False),
             patch("eevee.cli.sys.stdout.isatty", return_value=False),
             patch("eevee.cli.shutil.which", return_value="/test/codex"),
+            patch("eevee.cli.find_spec", return_value=object()),
             patch("eevee.cli.ensure_service", return_value=Path("/test/eevee.sock")) as service,
             patch("eevee.cli.transport", return_value=connection),
             patch("eevee.cli.os.chdir"),
@@ -26,6 +27,16 @@ class StartupTests(unittest.TestCase):
             client.post.assert_called_once_with("/v1/channels", json={"provider": "codex", "model": None})
             default_launch = launch.call_args
             self.assertEqual(default_launch.args[0], "/test/codex")
+            self.assertIn('approvals_reviewer="auto_review"', default_launch.args[1])
+            self.assertFalse(any(arg.startswith(("approval_policy=", "sandbox_mode=")) for arg in default_launch.args[1]))
 
             self.assertEqual(main(["run"]), 0)
             self.assertEqual(launch.call_args, default_launch)
+            self.assertEqual(main(["run", "--max-attempts", "10"]), 0)
+            client.post.assert_called_with("/v1/channels", json={"provider": "codex", "model": None, "max_attempts": 10})
+            self.assertEqual(launch.call_args, default_launch)
+
+            self.assertEqual(main(["--", "-c", 'approvals_reviewer="user"']), 0)
+            self.assertEqual(launch.call_args.args[1][-2:], ["-c", 'approvals_reviewer="user"'])
+            self.assertEqual(main(["--provider", "claude"]), 0)
+            self.assertNotIn('approvals_reviewer="auto_review"', launch.call_args.args[1])

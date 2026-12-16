@@ -4,6 +4,7 @@ import asyncio
 import fcntl
 import os
 import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from secrets import token_urlsafe
@@ -13,8 +14,12 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
-from .research.engine import ACTIVE, RunEngine
+from .research.engine import ACTIVE, RunEngine, explicit_condition
+from .research import interaction
 from .agents.permissions import interface_permissions, native_request
+from .research.routing import secondary_config
+from .research.context import present
+from .research.briefs import related_entry
 from .research.store import encode
 from .research.tree import HYPOTHESIS_DETAILS, recovery_status
 
@@ -41,14 +46,20 @@ class Service:
         return channel, conversation, self.engine.store.current(channel["provider"], conversation)
 
     async def health(self, _request):
-        return JSONResponse({"ok": True})
+        return JSONResponse({"ok": True, "research_modes": True})
 
     async def channel(self, request):
         body = await request.json()
         if body["provider"] not in {"codex", "claude"}:
             raise ValueError("Choose Codex or Claude Code.")
+        secondary = secondary_config(body["provider"], body.get("secondary"))
         key = token_urlsafe(32)
-        self.channels[key] = {"provider": body["provider"], "model": body.get("model"), "refs": {}}
+        self.channels[key] = {"provider": body["provider"], "model": body.get("model"),
+                              "max_attempts": body.get("max_attempts"),
+                              "web_search": body.get("web_search"), "refs": {}}
+        if secondary:
+            self.channels[key]["secondary"] = secondary
+            return JSONResponse({"channel": key, "secondary": secondary})
         return JSONResponse({"channel": key})
 
     async def bind(self, request):
@@ -66,29 +77,58 @@ class Service:
         ref = channel["refs"].setdefault(conversation, token_urlsafe(24)) if channel else token_urlsafe(24)
         binding = {"provider": provider, "session_id": conversation, "channel": key if channel else None}
         if channel:
+            binding["web_search"] = channel["web_search"]
             binding.update(permission_mode=body.get("permission_mode"), transcript_path=body.get("transcript_path"))
             binding["prompt"] = body.get("prompt") or self.contexts.get(ref, {}).get("prompt")
         self.contexts[ref] = binding
         run_id = self.engine.store.current(provider, conversation)
-        return JSONResponse({"context_ref": ref, "run_id": run_id})
+        result = {"context_ref": ref, "run_id": run_id}
+        if run_id:
+            run = self.engine.lookup("run", run_id)
+            cfg = interaction.state(run)
+            result["research_mode"] = cfg["mode"]
+            result["review_pending"] = bool(interaction.waiting(run) or cfg.get("questions"))
+        if channel and channel.get("secondary"):
+            result["secondary"] = channel["secondary"]
+        return JSONResponse(result)
 
     async def interface(self, request):
         body = await request.json()
         channel, conversation, run_id = self.context(request, body["context_ref"])
         action = body["operation"]
+
         if action == "start":
             binding = self.contexts[body["context_ref"]]
             permissions = interface_permissions(channel["provider"], binding, self.engine.project)
             run = self.engine.start(channel["provider"], conversation, body["command_id"], body["goal"],
                                     channel["model"], body.get("evaluation"), permissions,
-                                    user_request=native_request(channel["provider"], binding))
+                                    user_request=native_request(channel["provider"], binding),
+                                    secondary=channel.get("secondary"),
+                                    interaction_config=interaction.requested(body),
+                                    max_attempts=channel.get("max_attempts"),
+                                    completion_condition=body.get("completion_condition"))
             return JSONResponse(run, status_code=202)
         if action == "status":
-            state = self.engine.state(run_id, body.get("hypothesis_id"))
+            state = self.engine.state(run_id, body.get("hypothesis_id"), detail=body.get("detail", False))
+            if run_id and body.get("detail"):
+                state["consultations"] = self.engine.store.list("consultation", run_id)
             final = self.engine.store.get("final", run_id) if run_id else None
             return JSONResponse(state | {"final_evaluation": final})
         if run_id is None:
             raise ValueError("This conversation has no research run.")
+        if action == "mode":
+            if "mode" not in body:
+                raise ValueError("Specify the requested research mode.")
+            run = self.engine.lookup("run", run_id)
+            config = interaction.requested(body, interaction.state(run))
+            result = await self.engine.steer(run, (body.get("message") or "").strip(), config=config,
+                                             reply_to=body.get("reply_to"))
+            return JSONResponse(result | {"interaction": interaction.state(self.engine.lookup("run", run_id))})
+        if action == "consultation":
+            review = self.engine.lookup("consultation", body["review_id"])
+            if review["run_id"] != run_id:
+                raise ValueError("This consultation belongs to another study.")
+            return JSONResponse(review)
         if action == "freeze":
             return JSONResponse(self.engine.freeze(run_id, body.get("attempt_id")))
         if action == "evidence":
@@ -101,7 +141,8 @@ class Service:
             if body["action"] == "resume":
                 permissions = interface_permissions(channel["provider"], self.contexts[body["context_ref"]],
                                                     self.engine.project)
-            return JSONResponse(await self.engine.control(run_id, body["action"], permissions=permissions))
+            return JSONResponse(await self.engine.control(run_id, body["action"], permissions=permissions,
+                                                          model=channel.get("model")))
         if action == "diff":
             attempt = self.engine.lookup("attempt", body["attempt_id"])
             if attempt["run_id"] != run_id or not attempt.get("artifact"):
@@ -114,15 +155,11 @@ class Service:
             if not note:
                 raise ValueError("Describe the change in direction.")
             run = self.engine.lookup("run", run_id)
-            self.engine.put("run", run | {"notes": [*run["notes"], note]}, "user.direction_recorded")
-            if session := self.engine.live.get(run_id):
-                try:
-                    await asyncio.wait_for(session.steer(note), 5)
-                except (RuntimeError, TimeoutError):
-                    pass
-                else:
-                    return JSONResponse({"status": "delivered"})
-            return JSONResponse({"status": "saved"})
+            if (condition := body.get("completion_condition")) is not None:
+                binding = self.contexts[body["context_ref"]]
+                run["completion_condition"] = (explicit_condition(condition, native_request(channel["provider"], binding))
+                                               if condition else None)
+            return JSONResponse(await self.engine.steer(run, note, reply_to=body.get("reply_to")))
         raise ValueError("Unknown research operation.")
 
     async def events(self, request):
@@ -151,41 +188,88 @@ class Service:
         return StreamingResponse(stream(), media_type="text/event-stream")
 
     async def agent(self, request):
-        run_id = self.engine.agents.get(self.token(request))
+        token = self.token(request)
+        body = await request.json()
+        reader = token in self.engine.readers
+        run_id, own_id = self.engine.readers[token] if reader else (self.engine.agents.get(token), None)
         if run_id is None:
             raise ValueError("Unknown Eevee agent session.")
-        body = await request.json()
         action = body["operation"]
         if action == "tree":
-            return JSONResponse(self.engine.state(run_id, body.get("hypothesis_id")))
+            state = self.engine.agent_view(run_id, body.get("hypothesis_id"), view=body.get("view", "overview"),
+                                           detail=body.get("detail", False), offset=body.get("offset", 0))
+            if reader:
+                state.pop("approvals", None)
+            return JSONResponse(state)
         if action == "evidence":
-            return self.evidence(run_id, body)
+            return self.evidence(run_id, body, brief=not body.get("detail"))
+        if action == "experiment_plans":
+            return JSONResponse(self.engine.experiment_plans(
+                run_id, body.get("attempt_id") or own_id, include_history=body.get("include_history", False),
+                offset=body.get("offset", 0)))
+        if action == "experiment_plan" and reader:
+            if body.get("attempt_id", own_id) != own_id or body.get("run_id", run_id) != run_id:
+                raise ValueError("Publish only your own experiment plan.")
+            return JSONResponse(self.engine.publish_plan(run_id, own_id, body["intent"],
+                                                         body.get("previous_revision", 0)))
+        if reader:
+            raise ValueError("Use the Coordinator session to update this study.")
+        if action == "consult_user":
+            review = self.engine.consult(
+                run_id, kind=body["kind"], revision=body["revision"], summary=body["summary"],
+                recommendation=body.get("recommendation"), options=body.get("options"),
+                question=body.get("question"), evidence=body.get("evidence"), hypothesis_id=body.get("hypothesis_id"))
+            return JSONResponse(present(review, "id", "kind", "status"))
+        if action == "directions_update":
+            return JSONResponse(self.engine.directions_update(
+                run_id, body["previous"], body["through"], body["retire"], body["reason"], body.get("restore", [])))
+        if action == "strategy_update":
+            saved = self.engine.strategy_update(run_id, body["change"])
+            return JSONResponse(present(saved, "id", "change_id", "previous", "evidence_through", "page_refs", "decision_refs"))
+
+        def receipt(attempt):
+            return JSONResponse(present(attempt, "id", "status", "hypothesis_id", "direction_id", "parent", "based_on",
+                                        "provider", "model", "requested_model", "routing_reason",
+                                        "decision_id", "decision_version", "strategy_version", "request_id", "title",
+                                        "deliverable") | {"more": "hypothesis_evidence(attempt_id=...) for full assignment"})
+
+        assignment = {key: body.get(key) for key in ("decision_id", "request_id", "decision_version", "direction_id",
+                                                       "alternative", "reconsider_when", "citations")}
         if action == "hypothesis_propose":
             details = {key: body.get(key) for key in HYPOTHESIS_DETAILS}
             return JSONResponse(self.engine.propose_hypothesis(
                 run_id, body["hypothesis"], body["rationale"], body["test"], body.get("parent_id"), body.get("based_on"),
                 details=details, baseline_observation_id=body.get("baseline_observation_id"),
-                conflicts_with=body.get("conflicts_with"),
+                conflicts_with=body.get("conflicts_with"), direction_id=body.get("direction_id"),
             ))
         if action == "hypothesis_compare":
-            return JSONResponse(self.engine.compare_hypotheses(run_id, body.get("hypothesis_ids"), body.get("parent_id")))
+            comparison = self.engine.compare_hypotheses(run_id, body.get("hypothesis_ids"), body.get("parent_id"),
+                                                        estimates=body.get("estimates"), offset=body.get("offset", 0),
+                                                        detail=body.get("detail", False))
+            return JSONResponse(comparison)
         if action == "hypothesis_run":
-            return JSONResponse(self.engine.run_hypothesis(run_id, body["hypothesis_id"], body["reason"],
+            return receipt(self.engine.run_hypothesis(run_id, body["hypothesis_id"], body.get("reason"),
+                                                           deliverable=body.get("deliverable"), **assignment,
                                                            goal=body.get("goal"), from_attempt_id=body.get("from_attempt_id"),
                                                            based_on=body.get("based_on"), compared_with=body.get("compared_with"),
-                                                           purpose=body.get("purpose"),
+                                                           purpose=body.get("purpose"), title=body.get("title"),
+                                                           from_baseline=body.get("from_baseline", False),
+                                                           screening_plan=body.get("screening_plan"),
                                                            verification_evaluation=body.get("verification_evaluation")))
         if action == "reproduce":
-            return JSONResponse(self.engine.reproduce(run_id, body["attempt_id"], body["reason"], body.get("evaluation")))
+            return receipt(self.engine.reproduce(run_id, body["attempt_id"], body.get("reason"), body.get("evaluation"),
+                                                      **assignment))
         if action == "hypothesis_summarize":
-            return JSONResponse(self.engine.summarize_hypothesis(run_id, body["hypothesis_id"], body["summary"],
-                                body["evidence"], conditions=body.get("conditions"), open_question=body.get("open_question")))
+            node = self.engine.summarize_hypothesis(run_id, body["hypothesis_id"], body["summary"],
+                                body["evidence"], conditions=body.get("conditions"), open_question=body.get("open_question"))
+            return JSONResponse({k: v for k, v in node.items() if k != "synthesis_history"})
         if action == "hypothesis_branch":
             return JSONResponse(self.engine.edit_branch(run_id, body["hypothesis_id"], body["action"], body["reason"],
                                                         body.get("evidence")))
         if action == "delegate":
-            return JSONResponse(self.engine.delegate(run_id, body["goal"], body.get("parent"), body["reason"],
-                                                     body.get("based_on"), purpose=body.get("purpose")))
+            return receipt(self.engine.delegate(run_id, body["goal"], body.get("parent"), body.get("reason"),
+                                                     body.get("based_on"), purpose=body.get("purpose"), title=body.get("title"),
+                                                     deliverable=body.get("deliverable"), **assignment))
         if action == "wait":
             key = body["attempt_id"]
             attempt = self.engine.lookup("attempt", key)
@@ -193,16 +277,25 @@ class Service:
                 raise ValueError("That experiment belongs to another study.")
             deadline = time.monotonic() + 12
             while key in self.engine.workers and time.monotonic() < deadline:
-                state = self.engine.state(run_id)
-                if state["approvals"]:
-                    return JSONResponse(state)
+                approvals = [a for a in self.engine.store.list("approval", run_id) if a["status"] == "pending"]
+                if approvals:
+                    return JSONResponse({"id": key, "status": self.engine.lookup("attempt", key)["status"],
+                                         "approvals": approvals})
                 wake = self.engine.changed
                 try:
                     await asyncio.wait_for(wake.wait(), max(0, deadline - time.monotonic()))
                 except TimeoutError:
                     break
-            attempt = self.engine.lookup("attempt", key)
+            if key in self.engine.workers and not body.get("detail"):
+                return receipt(self.engine.lookup("attempt", key))
+            attempt = self.engine.attempt_detail(run_id, key)
             study = self.engine.lookup("run", run_id)
+            if not body.get("detail"):
+                attempt = {k: v for k, v in attempt.items() if k not in
+                           ("context", "plan_history", "review_history", "observation_history", "decision", "request_signature")}
+                if attempt.get("report_sections"):
+                    attempt.pop("report", None)
+                attempt["more"] = "hypothesis_evidence(attempt_id=...) for full report, history and context."
             return JSONResponse(attempt | {"recovery": recovery_status(attempt),
                                            "stagnation": self.engine.record_stagnation(study)})
         if action == "finish":
@@ -210,11 +303,23 @@ class Service:
                 run_id, body["report"], body["achieved"], body["reason"], body.get("evidence"),
                 candidate_attempt_id=body.get("candidate_attempt_id"),
             ))
+        if action == "review_attempt":
+            return JSONResponse(self.engine.review_attempt(run_id, body["attempt_id"], body["finding"],
+                                                           body.get("doubt"), body.get("next_action")))
         raise ValueError("Unknown Coordinator operation.")
 
-    def evidence(self, run_id, body):
-        return JSONResponse(self.engine.search_evidence(run_id, body.get("hypothesis_id"), body.get("mechanism"),
-                            body.get("outcome"), body.get("before"), body.get("limit", 20)))
+    def evidence(self, run_id, body, *, brief=False):
+        if attempt_id := body.get("attempt_id"):
+            return JSONResponse({"attempt": self.engine.attempt_detail(run_id, attempt_id)})
+        result = self.engine.search_evidence(run_id, body.get("hypothesis_id"), body.get("mechanism"),
+                                             body.get("outcome"), body.get("before"), body.get("limit", 20))
+        if brief:
+            result["observations"] = [related_entry(item) for item in result["observations"]]
+            result["more"] = "Follow before for older findings. Use attempt_id for the original trial or detail=true for all observation fields."
+        if not body.get("include_history"):
+            result["synthesis_history"] = result["synthesis_history"][-1:]
+            result["stagnation_history"] = result["stagnation_history"][-1:]
+        return JSONResponse(result)
 
     def app(self):
         @asynccontextmanager

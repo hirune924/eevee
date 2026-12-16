@@ -22,10 +22,11 @@ class ProjectObservation:
     metrics: dict[str, int | float] = field(default_factory=dict)
     checks: dict[str, dict[str, str]] = field(default_factory=dict)
     failure_kind: str | None = None
+    summary: str | None = None
 
 
 async def evaluate_project(codex: str | None, workspace: Path, evaluation: dict, observation_id: str,
-                           node: str, timeout: float) -> ProjectObservation:
+                           node: str, timeout: float | None) -> ProjectObservation:
     command = evaluation.get("command")
     if not command:
         return ProjectObservation(observation_id, node, "unscored")
@@ -42,8 +43,9 @@ async def evaluate_project(codex: str | None, workspace: Path, evaluation: dict,
                                 "-c", config, "--", "/bin/sh", "-c", command],
                                cwd=workspace, env=env, timeout=timeout, output_limit=2 * 1024 * 1024)
     except TimeoutError:
+        message = "Evaluator timed out." if timeout is None else f"Evaluator timed out after {timeout:g}s."
         return ProjectObservation(observation_id, node, "execution_error",
-                                  error=f"Evaluator timed out after {timeout:g}s.", failure_kind="timeout")
+                                  error=message, failure_kind="timeout")
     except (OSError, ExperimentError) as error:
         kind = "launch_error" if isinstance(error, OSError) else "output_error"
         return ProjectObservation(observation_id, node, "execution_error",
@@ -55,19 +57,28 @@ async def evaluate_project(codex: str | None, workspace: Path, evaluation: dict,
     if result.code:
         return ProjectObservation(observation_id, node, "execution_error", failure_kind="nonzero_exit",
                                   error=f"Evaluator exited {result.code}: {result.stderr.decode(errors='replace')[-1200:]}")
-    lines = result.stdout.decode(errors="replace").strip().splitlines()
+    return parse_observation(result.stdout, evaluation["mode"], observation_id, node)
+
+
+def parse_observation(output, mode, observation_id, node):
+    lines = output.decode(errors="replace").strip().splitlines()
     try:
         payload = json.loads(lines[-1])
-        value = payload.get("score") if isinstance(payload, dict) else payload
-        if not finite_number(value):
-            raise ValueError
     except (IndexError, ValueError, RecursionError):
-        return ProjectObservation(
-            observation_id, node, "execution_error", failure_kind="invalid_output",
-            error="Evaluator must print a finite score or a JSON object with score on its last line",
-        )
+        payload = None
     metrics, checks = evaluator_details(payload) if isinstance(payload, dict) else ({}, {})
-    return ProjectObservation(observation_id, node, "measured", value, metrics=metrics, checks=checks)
+    summary = payload.get("summary") if isinstance(payload, dict) else None
+    summary = summary.strip() if isinstance(summary, str) and summary.strip() else None
+    if mode == "observations":
+        if metrics or checks or summary:
+            return ProjectObservation(observation_id, node, "observed", metrics=metrics, checks=checks, summary=summary)
+        error = "Evaluator must print a JSON object with metrics, checks, or a summary on its last line"
+    else:
+        value = payload.get("score") if isinstance(payload, dict) else payload
+        if finite_number(value):
+            return ProjectObservation(observation_id, node, "measured", value, metrics=metrics, checks=checks, summary=summary)
+        error = "Evaluator must print a finite score or a JSON object with score on its last line"
+    return ProjectObservation(observation_id, node, "execution_error", error=error, failure_kind="invalid_output")
 
 
 def finite_number(value):

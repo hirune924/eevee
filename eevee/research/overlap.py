@@ -5,8 +5,9 @@ from hashlib import sha256
 from unicodedata import normalize
 
 from ..evaluation.development import finite_number
+from .selection import improvement_progress
 from .store import encode
-from .tree import implementation_status, measured_change
+from .tree import implementation_status, measured_change, observed_result
 
 
 def wording(text):
@@ -20,7 +21,10 @@ def question(node):
 
 def evaluation_question(attempt):
     hypothesis = (attempt.get("context") or {}).get("hypothesis") or {}
-    return question(hypothesis) or [(attempt.get("goal") or "").strip()]
+    fields = question(hypothesis) or [(attempt.get("goal") or "").strip()]
+    if plan := attempt.get("plan_fingerprint"):
+        fields.append(plan)
+    return fields
 
 
 def question_hint(node):
@@ -32,18 +36,19 @@ def evaluation_key(run, attempt):
                           evaluation_question(attempt)]).encode()).hexdigest()
 
 
-def previous_score(store, run, attempt):
+def previous_evaluation(store, run, attempt):
     """Use the original independent result, including from runs saved before reuse was added."""
     identity = evaluation_question(attempt)
     if not any(identity) or not run.get("evaluation_contract_id"):
         return None
     for earlier in store.attempts_with_artifact(run["id"], attempt["artifact"], run["evaluation_contract_id"]):
         observation = earlier["observation"]
+        valid = (observed_result(earlier) or
+                 observation.get("outcome") in {"measured", "passed", "failed"} and finite_number(observation.get("score"))
+                 and implementation_status(observation) != "failed")
         if (earlier["id"] != attempt["id"] and earlier["status"] == "completed" and not earlier.get("verification")
-                and not observation.get("reused_from") and observation.get("id")
-                and observation.get("outcome") in {"measured", "passed", "failed"}
-                and not observation.get("failure_kind") and finite_number(observation.get("score"))
-                and implementation_status(observation) != "failed" and evaluation_question(earlier) == identity):
+                and not observation.get("reused_from") and observation.get("id") and not observation.get("failure_kind")
+                and valid and evaluation_question(earlier) == identity):
             return earlier
     return None
 
@@ -53,7 +58,7 @@ def overlap_hints(tree, rows):
     by_mechanism = defaultdict(list)
     by_family = defaultdict(list)
     for node in tree.nodes.values():
-        if node["id"] == tree.root_id:
+        if node["id"] == tree.root_id or node.get("kind"):
             continue
         if check := question_hint(node):
             by_question[check].append(node["id"])
@@ -64,7 +69,7 @@ def overlap_hints(tree, rows):
     result = {}
     for node in rows:
         key = node["id"]
-        if key == tree.root_id:
+        if key == tree.root_id or node.get("kind"):
             continue
         related = {}
         groups = (("same_check", by_question.get(question_hint(node), [])),
@@ -74,7 +79,7 @@ def overlap_hints(tree, rows):
             # Return a short preview for comparison; the tree and its evidence remain searchable.
             for other in reversed(matches[-5:]):
                 if other != key and other not in related:
-                    status = "pruned" if tree.pruning(other) else tree.local_status(other)
+                    status = tree.local_status(other)
                     related[other] = {"hypothesis_id": other, "hypothesis": tree.node(other)["hypothesis"],
                                       "status": status, "relation": relation}
         if related:
@@ -94,6 +99,7 @@ def exploration_counts(tree):
             families[family].add(row["artifact"])
             seen.add(row["artifact"])
     return {
+        "progress": improvement_progress(tree),
         "evaluations_recorded": len(measured) - len(reused),
         "reused_evaluations": len(reused),
         "same_evaluation_measured_again": sum(

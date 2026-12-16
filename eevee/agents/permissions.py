@@ -10,11 +10,23 @@ CODEX_SANDBOXES = {"read-only", "workspace-write", "danger-full-access"}
 CODEX_REVIEWERS = {"user", "auto_review", "guardian_subagent"}
 
 
+def session_permissions(primary, provider, permissions):
+    """Keep native approval scopes separate. Do not translate bypass modes or writable roots."""
+    if primary == provider:
+        return ({"sandbox": "workspace-write"} if provider == "codex" else {}) | permissions
+    if provider == "claude":
+        return {"mode": "plan" if permissions.get("sandbox") == "read-only" else "default"}
+    return {"sandbox": "read-only" if permissions.get("mode") == "plan" else "workspace-write",
+            "approval": "on-request", "reviewer": "auto_review"}
+
+
 def interface_permissions(provider, binding, project):
     if provider == "claude":
         mode = binding.get("permission_mode")
         return {"mode": mode} if mode in CLAUDE_MODES else {}
     fallback = {"sandbox": "read-only"} if "permission_mode" in binding else {}
+    if binding.get("web_search") in ("live", "indexed", "cached", "disabled"):
+        fallback["web_search"] = binding["web_search"]
     for record in codex_rollout(binding):
         if record.get("type") != "turn_context":
             continue
@@ -60,24 +72,31 @@ def native_request(provider, binding):
 
 
 def codex_rollout(binding):
-    # The native hook supplies the rollout path. Use a bounded tail of the local log.
+    # A single tool result can be larger than a block. Search complete records newest first.
     transcript = binding.get("transcript_path")
     if not transcript:
         return
     try:
         with Path(transcript).open("rb") as stream:
-            size = stream.seek(0, 2)
-            stream.seek(max(0, size - 1024 * 1024))
-            lines = stream.read().splitlines()
+            end = stream.seek(0, 2)
+            suffix = b""
+            while end:
+                start = max(0, end - 1024 * 1024)
+                stream.seek(start)
+                lines = (stream.read(end - start) + suffix).split(b"\n")
+                end = start
+                suffix = lines.pop(0) if start else b""
+                for line in reversed(lines):
+                    if b'"turn_context"' not in line and b'"response_item"' not in line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if isinstance(record, dict):
+                        yield record
     except OSError:
         return
-    for line in reversed(lines):
-        try:
-            record = json.loads(line)
-        except (ValueError, UnicodeError):
-            continue
-        if isinstance(record, dict):
-            yield record
 
 
 def approval_signature(interaction, workspace, policy):
@@ -95,6 +114,11 @@ def approval_signature(interaction, workspace, policy):
         scope = str(workspace)
     else:
         return None
-    request = {key: value for key, value in details.items() if key != "reason"}
+    # Codex sends a fresh timestamp even on identical command retries. Keep the command,
+    # workspace, additional permissions and all other security-relevant fields in scope.
+    ignored = {"reason"}
+    if codex_command and interaction.client == "Codex":
+        ignored.add("startedAtMs")
+    request = {key: value for key, value in details.items() if key not in ignored}
     body = json.dumps([interaction.client, operation, scope, request, policy], sort_keys=True)
     return sha256(body.encode()).hexdigest()

@@ -40,6 +40,56 @@ class StagnationTests(unittest.IsolatedAsyncioTestCase):
                                         "observation": observation}, "attempt.completed")
         return engine.record_stagnation(engine.lookup("run", "run"))
 
+    async def test_progress_tracks_the_incumbent_and_resolved_attempts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            engine = RunEngine(root, root, root / "s.sock")
+            self.addAsyncCleanup(engine.close)
+            run = self.add_study(engine)
+            branch = self.propose(engine, "Calendar adjustment")
+            for key in ("late", "early", "timeout", "other", "unchanged", "tie", "repeat", "active"):
+                self.queue(engine, key, branch)
+            self.resolve(engine, "early", 96)
+            self.resolve(engine, "timeout", None, failure_kind="timeout")
+            self.resolve(engine, "other", 1, contract="other-split")
+            self.resolve(engine, "unchanged", 50, artifact="baseline")
+            self.resolve(engine, "tie", 96)
+            self.resolve(engine, "late", 90)
+            self.resolve(engine, "repeat", 40, artifact="late")
+            comparison = engine.compare_hypotheses("run", [branch])
+            progress = comparison["progress"]
+            self.assertEqual(progress["improved_at"], [1, 6])
+            self.assertEqual(progress["best"]["attempt_id"], "late")
+            self.assertEqual(progress["attempts_since_improvement"], 1)
+            self.assertEqual(progress["resolved_attempts"], 7)
+            self.assertEqual([item["attempt_id"] for item in comparison["in_flight"]], ["active"])
+            engine.put("run", run | {"evaluation": {"mode": "observations"}})
+            self.assertIsNone(engine.compare_hypotheses("run")["progress"])
+
+    async def test_tradeoffs_and_unestimated_ideas_stay_visible_on_reassessment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            engine = RunEngine(root, root, root / "s.sock")
+            self.addAsyncCleanup(engine.close)
+            self.add_study(engine)
+            a, b, c, d = [self.propose(engine, title) for title in ("Large change", "Small change", "Tuning", "New")]
+            estimates = [
+                {"hypothesis_id": a, "impact": "high", "confidence": "medium", "cost": "high", "basis": "Large slice"},
+                {"hypothesis_id": b, "impact": "medium", "confidence": "high", "cost": "low", "basis": "Repair"},
+                {"hypothesis_id": c, "impact": "medium", "confidence": "high", "cost": "high", "basis": "Tuning"},
+            ]
+            priority = engine.compare_hypotheses("run", estimates=estimates)["priority"]
+            # Even if an older client supplies costs, they cannot break a tie.
+            self.assertEqual(priority["preferred"], [a, b, c])
+            self.assertEqual(priority["stronger_alternatives"], {})
+            self.assertTrue(all("cost" not in estimate for estimate in priority["estimates"]))
+            self.assertEqual(priority["unassessed"], [d])
+            estimates[2].update(impact="high", basis="New evidence with cached features")
+            self.assertEqual(engine.compare_hypotheses("run", estimates=estimates)["priority"]["preferred"], [c])
+            with self.assertRaisesRegex(ValueError, "hypothesis ID"):
+                engine.compare_hypotheses("run", [a], estimates=estimates)
+            self.assertEqual(len(engine.compare_hypotheses("run")["hypotheses"]), 4)
+
     async def test_stagnation_uses_distinct_comparable_candidates_in_completion_order(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -50,6 +100,8 @@ class StagnationTests(unittest.IsolatedAsyncioTestCase):
                 first = self.propose(engine, "Smaller shift", branch)
                 second = self.propose(engine, "Larger shift", branch)
                 other = self.propose(engine, "Independent weather model", family="weather")
+                legacy = engine.lookup("hypothesis", other) | {"expected_cost": "high"}
+                engine.put("hypothesis", legacy)
                 self.queue(engine, "first-enqueued", first)
                 self.queue(engine, "second-enqueued", second)
                 self.assertEqual(self.resolve(engine, "second-enqueued", 102), [])
@@ -66,8 +118,11 @@ class StagnationTests(unittest.IsolatedAsyncioTestCase):
                                  ["second-enqueued", "first-enqueued"])
                 self.assertEqual([e["improvement"] for e in notice["evidence"]], [-2, 2])
                 self.assertEqual(notice["alternatives"][0]["hypothesis_id"], other)
+                self.assertNotIn("expected_cost", notice["alternatives"][0])
+                self.assertNotIn("expected_cost", engine.compare_hypotheses("run", [other])["hypotheses"][0])
+                self.assertEqual(engine.lookup("hypothesis", other)["expected_cost"], "high")
                 knowledge = engine.state("run", branch)["hypotheses"][0]["knowledge"]
-                self.assertEqual(knowledge["outcomes"], {"measured": 4, "unassessed": 1, "failed": 0})
+                self.assertEqual(knowledge["outcomes"], {"measured": 4, "observed": 0, "unassessed": 1, "failed": 0})
                 self.assertTrue(knowledge["synthesis"]["has_new_observations"])
                 self.assertEqual(knowledge["recent_findings"][-1]["attempt_id"], "first-enqueued")
                 engine.summarize_hypothesis("run", branch, "Offsets had little effect.", ["second-enqueued", "first-enqueued"],
@@ -120,7 +175,10 @@ class StagnationTests(unittest.IsolatedAsyncioTestCase):
 
                 async def turn(prompt):
                     prompts.append(prompt)
-                    engine.propose_conclusion("run", "Recorded checkpoint.", True, "scope_complete", ["one", "two"])
+                    for key in ("one", "two"):
+                        engine.review_attempt("run", key, "Calendar regressed.", "Only one split was used.",
+                                              "Try a distinct mechanism on the same split.")
+                    engine.propose_conclusion("run", "Recorded result.", True, "scope_complete", ["one", "two"])
                     return NativeResult(text="Done.")
 
                 yield SimpleNamespace(id="replacement", run=turn)
@@ -137,7 +195,9 @@ class StagnationTests(unittest.IsolatedAsyncioTestCase):
             engine.summarize_hypothesis("run", parent, "Child also regressed.", ["two"], conditions="Fixed split.")
             engine.summarize_hypothesis("run", "run", "Weather remains open after calendar regression.", ["two"])
             snapshot = engine.artifacts.save(project)
-            engine.put("run", run | {"status": "paused", "baseline": snapshot, "session_id": "missing"})
+            condition = "Report the observed impact of the calendar changes."
+            engine.put("run", run | {"status": "paused", "baseline": snapshot, "session_id": "missing",
+                                    "user_request": condition, "completion_condition": condition})
             await engine.close()
 
             engine = RunEngine(project, root, root / "s.sock", opener)

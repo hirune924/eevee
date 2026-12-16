@@ -83,7 +83,7 @@ class CommandResult:
 
 async def capture(
     argv: list[str], *, cwd: Path, env: dict[str, str], data: bytes = b"",
-    timeout: float = WALL_SECONDS, output_limit: int = OUTPUT_BYTES,
+    timeout: float | None = WALL_SECONDS, output_limit: int = OUTPUT_BYTES,
 ) -> CommandResult:
     process = await asyncio.create_subprocess_exec(
         *argv, cwd=cwd, env=env, start_new_session=True, stdin=asyncio.subprocess.PIPE,

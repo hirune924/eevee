@@ -39,11 +39,9 @@ def candidates(tree):
     direction = -1 if evaluation.get("direction") == "minimize" else 1
     notices = []
     for (branch, family), attempts in observations.items():
-        if tree.pruning(branch):
-            continue
         anchor, evidence = stalled_since(attempts, comparable_baseline, direction, threshold)
         node_ids = {item["hypothesis_id"] for item in evidence}
-        if len(node_ids) < 2 or all(tree.pruning(key) for key in node_ids):
+        if len(node_ids) < 2:
             continue
         if reconsidered[evidence[-1]["attempt_id"]] - {family}:
             continue
@@ -52,7 +50,7 @@ def candidates(tree):
                         "contract_id": contract, "minimum_improvement": threshold, "anchor": anchor,
                         "evidence": evidence, "alternatives": [
                             {"hypothesis_id": node["id"], "hypothesis": node["hypothesis"],
-                             "mechanism": node.get("mechanism"), "expected_cost": node.get("expected_cost")}
+                             "mechanism": node.get("mechanism")}
                             for node in alternatives]})
     return notices
 

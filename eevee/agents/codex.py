@@ -6,7 +6,7 @@ import json
 from contextlib import asynccontextmanager
 
 from .codex_rpc import CodexRPC
-from .session import Decision, Interaction, NativeResult, SessionEvents, SessionOptions, Usage
+from .session import ContextWindow, Decision, Interaction, NativeResult, SessionEvents, SessionOptions, Usage
 
 
 APPROVALS = {
@@ -56,6 +56,8 @@ async def open_codex(options: SessionOptions, events: SessionEvents):
     params = {"cwd": options.cwd, "modelProvider": "openai", "developerInstructions": options.system}
     if options.model:
         params["model"] = options.model
+    if mode := options.permissions.get("web_search"):
+        config.append(f"web_search={json.dumps(mode)}")
     if options.read_only:
         params["sandbox"] = "read-only"
     elif options.permissions:
@@ -114,13 +116,15 @@ class CodexSession:
         self.events = events
         self.turn_id = None
         self.usage_total = Usage()
+        self.window = None
+        self.compacting = False
 
     @staticmethod
     def _input(text):
         return [{"type": "text", "text": text, "text_elements": []}]
 
     async def steer(self, message: str) -> None:
-        if not self.turn_id:
+        if not self.turn_id or self.compacting:
             raise RuntimeError("No active Codex turn.")
         await self.rpc.call("turn/steer", {
             "threadId": self.id, "expectedTurnId": self.turn_id, "input": self._input(message),
@@ -130,9 +134,39 @@ class CodexSession:
         if self.turn_id:
             await self.rpc.call("turn/interrupt", {"threadId": self.id, "turnId": self.turn_id})
 
+    def tool_activity(self, method, item):
+        name = item.get("type")
+        if name not in {"commandExecution", "fileChange", "mcpToolCall", "webSearch", "dynamicToolCall"}:
+            return
+        if method == "item/started":
+            self.events.activity({"kind": "tool_start", "name": name, "command": item.get("command")})
+        elif method == "item/completed":
+            record = {"kind": "tool_result", "name": name, "status": item.get("status")}
+            if name == "commandExecution":
+                record.update(command=item.get("command"), text=item.get("aggregatedOutput"), exit_code=item.get("exitCode"))
+            self.events.activity(record)
+
+    async def context_window(self):
+        return self.window
+
+    async def compact(self) -> NativeResult:
+        if self.turn_id or self.compacting:
+            raise RuntimeError("Codex is busy.")
+        self.compacting = True
+        try:
+            # This RPC only acknowledges the request. The new turn ID arrives in the event stream.
+            await self.rpc.call("thread/compact/start", {"threadId": self.id})
+            return await self._complete_turn()
+        finally:
+            self.compacting = False
+
     async def run(self, prompt: str) -> NativeResult:
         started = await self.rpc.call("turn/start", {"threadId": self.id, "input": self._input(prompt)})
         self.turn_id = started["turn"]["id"]
+        return await self._complete_turn()
+
+    async def _complete_turn(self):
+        self.window = None
         result = NativeResult(model=self.model)
         prior_usage = self.usage_total
         try:
@@ -140,18 +174,37 @@ class CodexSession:
                 method, payload = await self.rpc.notifications.get()
                 if method == "eevee/disconnected":
                     raise RuntimeError(payload["message"])
-                if payload.get("threadId") != self.id or payload.get("turnId", self.turn_id) != self.turn_id:
+                if payload.get("threadId") != self.id:
                     continue
                 item = payload.get("item") or {}
+                if self.compacting and not self.turn_id:
+                    if method == "turn/started":
+                        self.turn_id = payload["turn"]["id"]
+                    elif item.get("type") == "contextCompaction" or method == "thread/compacted":
+                        self.turn_id = payload.get("turnId")
+                    if not self.turn_id:
+                        continue
+                if payload.get("turnId", self.turn_id) != self.turn_id:
+                    continue
                 if method in ("item/started", "item/completed", "item/commandExecution/outputDelta", "turn/plan/updated"):
                     self.events.progress(item.get("type", method))
+                if self.events.activity and method in ("item/started", "item/completed"):
+                    self.tool_activity(method, item)
                 if method == "item/completed" and item.get("type") == "agentMessage":
                     result.text = item["text"]
                     self.events.text(result.text)
                 elif method == "thread/tokenUsage/updated":
-                    usage = payload["tokenUsage"]["total"]
+                    tokens = payload["tokenUsage"]
+                    self.window = ContextWindow.read((tokens.get("last") or {}).get("totalTokens"),
+                                                     tokens.get("modelContextWindow"))
+                    usage = tokens["total"]
                     cached = usage.get("cachedInputTokens", 0)
-                    self.usage_total = Usage(usage["inputTokens"] - cached, usage["outputTokens"], cached)
+                    self.usage_total = Usage(max(0, usage["inputTokens"] - cached), usage["outputTokens"], cached)
+                    if self.events.usage_total:
+                        self.events.usage_total(self.usage_total)
+                elif method == "thread/compacted" or (
+                        method == "item/completed" and item.get("type") == "contextCompaction"):
+                    result.context_compacted = True
                 elif method == "model/rerouted":
                     result.model = payload.get("toModel", result.model)
                 elif method == "turn/completed" and payload["turn"]["id"] == self.turn_id:

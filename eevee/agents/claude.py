@@ -5,7 +5,14 @@ from __future__ import annotations
 from contextlib import aclosing, asynccontextmanager
 from uuid import uuid4
 
-from .session import Decision, Interaction, NativeResult, SessionEvents, SessionOptions
+from .session import ContextWindow, Decision, Interaction, NativeResult, SessionEvents, SessionOptions
+
+
+def tool_output(content):
+    if isinstance(content, str):
+        return content
+    return "\n".join(item["text"] for item in content or []
+                     if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str))
 
 
 def claude_interaction(tool_name, inputs, context) -> Interaction:
@@ -56,7 +63,7 @@ async def open_claude(options: SessionOptions, events: SessionEvents):
     servers = {}
     if options.mcp_stdio:
         command, *arguments = options.mcp_stdio
-        servers[namespace] = {"type": "stdio", "command": command, "args": arguments}
+        servers["eevee"] = {"type": "stdio", "command": command, "args": arguments}
     sdk_options = ClaudeAgentOptions(
         cli_path=options.cli, cwd=options.cwd, env=options.env, model=options.model, effort=options.effort,
         max_turns=options.max_turns, system_prompt=system,
@@ -83,6 +90,7 @@ class ClaudeSession:
         self.events = events
         self.pending_input: set[str] = set()
         self.running = False
+        self.compacting = False
 
     async def _send(self, text: str) -> None:
         message_id = str(uuid4())
@@ -98,7 +106,7 @@ class ClaudeSession:
             raise
 
     async def steer(self, message: str) -> None:
-        if not self.running:
+        if not self.running or self.compacting:
             raise RuntimeError("No active Claude Code turn.")
         await self._send(message)
 
@@ -106,24 +114,61 @@ class ClaudeSession:
         if self.running:
             await self.client.interrupt()
 
+    async def context_window(self):
+        read = getattr(self.client, "get_context_usage", None)
+        if read and not self.running:
+            info = await read()
+            return ContextWindow.read(info.get("totalTokens"), info.get("maxTokens"))
+        return None
+
+    async def compact(self) -> NativeResult:
+        if self.running or self.compacting:
+            raise RuntimeError("Claude Code is busy.")
+        self.compacting = True
+        try:
+            return await self.run("/compact")
+        finally:
+            self.compacting = False
+
     async def run(self, prompt: str) -> NativeResult:
-        from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
+        from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage
 
         result = NativeResult(model=self.model, turns=0)
+        tools = {}
         self.running = True
         try:
             await self._send(prompt)
             async with aclosing(self.client.receive_messages()) as messages:
                 async for message in messages:
-                    if isinstance(message, AssistantMessage) and message.parent_tool_use_id is None:
+                    if getattr(message, "subtype", None) == "compact_boundary":
+                        result.context_compacted = True
+                    elif isinstance(message, AssistantMessage) and message.parent_tool_use_id is None:
                         result.model = message.model or result.model
+                        if (self.events.model_resolved and not self.model and message.model
+                                and not message.model.startswith("<")):
+                            self.model = message.model
+                            self.events.model_resolved(message.model)
                         for block in message.content:
                             if isinstance(block, ToolUseBlock):
                                 self.events.progress(block.name)
+                                if self.events.activity and block.name != "AskUserQuestion":
+                                    command = block.input.get("command") if block.name == "Bash" else None
+                                    tools[block.id] = (block.name, command)
+                                    self.events.activity({"kind": "tool_start", "name": block.name, "command": command})
                         text = "\n".join(block.text for block in message.content if isinstance(block, TextBlock)).strip()
                         if text:
                             result.text = text
                             self.events.text(text)
+                    elif (self.events.activity and isinstance(message, UserMessage)
+                          and isinstance(message.content, list)):
+                        for block in message.content:
+                            if isinstance(block, ToolResultBlock) and block.tool_use_id in tools:
+                                name, command = tools.pop(block.tool_use_id)
+                                record = {"kind": "tool_result", "name": name, "command": command,
+                                          "status": "failed" if block.is_error else "completed"}
+                                if name == "Bash":
+                                    record["text"] = tool_output(block.content)
+                                self.events.activity(record)
                     elif isinstance(message, ResultMessage):
                         result.text = message.result or result.text
                         result.turns += message.num_turns
@@ -147,7 +192,8 @@ class ClaudeSession:
                         else:
                             # Older CLI versions report a result without input IDs.
                             self.pending_input.clear()
-                        if not self.pending_input:
+                        # A standalone slash command may produce a result without an echoed input UUID.
+                        if self.compacting or not self.pending_input:
                             return result
         finally:
             self.running = False

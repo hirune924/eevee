@@ -9,6 +9,7 @@ from unittest.mock import patch
 from eevee.agents.session import NativeResult
 
 from eevee.research.engine import RunEngine
+from eevee.research.prompts import coordinator_prompt
 from eevee.research.stagnation import candidates
 from eevee.research.tree import HypothesisTree
 
@@ -43,6 +44,96 @@ class RunOverlapTests(unittest.IsolatedAsyncioTestCase):
     async def wait(self, engine, *attempts):
         await asyncio.wait_for(asyncio.gather(*(engine.workers[item["id"]] for item in attempts)), 4)
         return [engine.lookup("attempt", item["id"]) for item in attempts]
+
+    async def test_next_decision_receives_timing_and_cross_branch_comparison_without_steering(self):
+        with tempfile.TemporaryDirectory() as directory, patch("eevee.research.engine.cli", return_value="fake"):
+            engine, run, _ = self.fixture(directory, reuse=False)
+            self.addAsyncCleanup(engine.close)
+
+            @asynccontextmanager
+            async def opener(options, _events):
+                async def execute(prompt):
+                    score = "4" if prompt.split("\n\n## Eevee assignment\n", 1)[1].startswith("Direct test") else "3"
+                    (Path(options.cwd) / "result.txt").write_text(score)
+                    return NativeResult(text='{"screening_results":"The proxy favored B."}' if score == "3" else "Done")
+                yield SimpleNamespace(id=Path(options.cwd).name, run=execute)
+
+            async def measure(_run, artifact, key):
+                entry = engine.artifacts.manifest(artifact)["result.txt"]
+                return {"id": "obs-" + key, "contract_id": "dev", "outcome": "measured",
+                        "score": int(engine.artifacts.text(entry)[0])}
+
+            engine.opener, engine.measure = opener, measure
+            first = self.propose(engine, "Replace estimator", "Direct measurement")
+            best, = await self.wait(engine, engine.run_hypothesis(
+                "study", first, "Test a promising model", goal="Direct test"))
+            other = self.propose(engine, "Alternate features", "Test with the baseline model")
+            trial, = await self.wait(engine, engine.run_hypothesis(
+                "study", other, "Test a different mechanism", goal="Try two feature sets",
+                screening_plan="Select the best on a shared sample."))
+            self.assertEqual(trial["context"]["user_directions"], [])
+            evidence = engine.compare_hypotheses("study", [other])["related_attempts"][other][0]
+            self.assertEqual(evidence["comparisons"]["baseline"]["effect"], "better")
+            self.assertEqual(evidence["comparisons"]["best_at_dispatch"], {
+                "score": 4, "observation_id": best["observation"]["id"], "effect": "worse", "improvement": -1})
+            self.assertEqual(engine.search_evidence("study", outcome="regression")["observations"], [])
+            self.assertGreaterEqual(evidence["executor_seconds"], 0)
+            self.assertGreaterEqual(evidence["evaluation_seconds"], 0)
+            prompt = coordinator_prompt(run, [trial], tree=HypothesisTree(engine.store, run), deciding=True)
+            for field in ("best_at_dispatch", "executor_seconds", "evaluation_seconds", "The proxy favored B."):
+                self.assertIn(field, prompt)
+
+    async def test_diagnostic_uses_report_and_screened_candidate_gets_independent_evaluation(self):
+        with tempfile.TemporaryDirectory() as directory, patch("eevee.research.engine.cli", return_value="fake"):
+            engine, _, _ = self.fixture(directory, reuse=False)
+            measured = []
+
+            @asynccontextmanager
+            async def opener(options, _events):
+                async def run(prompt):
+                    if "Compare smoothing strengths" in prompt:
+                        (Path(options.cwd) / "result.txt").write_text("selected by screening")
+                        return NativeResult(text='{"screening_results":"A 2.5, B 2.1. Selected A."}')
+                    if "Compare moving averages" in prompt:
+                        return NativeResult(text='{"screening_results":"Both variants worse than control."}')
+                    return NativeResult(text="The residuals are concentrated at weekends.")
+
+                yield SimpleNamespace(id=Path(options.cwd).name, run=run)
+
+            async def measure(_run, artifact, key):
+                measured.append(key)
+                self.assertEqual(engine.artifacts.text(engine.artifacts.manifest(artifact)["result.txt"])[0],
+                                 "selected by screening")
+                return {"id": "obs-" + key, "contract_id": "dev", "outcome": "measured", "score": 2.25}
+
+            engine.opener = opener
+            engine.measure = measure
+            try:
+                diagnostic = self.propose(engine, "Inspect residuals", "Group errors by weekday")
+                report, = await self.wait(engine, engine.run_hypothesis(
+                    "study", diagnostic, "Check the weekend effect", purpose="diagnostic"))
+                self.assertNotIn("observation", report)
+                self.assertEqual(engine.compare_hypotheses("study")["hypotheses"], [])
+                average = self.propose(engine, "Moving averages", "Predict weekend residuals")
+                rejected, = await self.wait(engine, engine.run_hypothesis(
+                    "study", average, "Check simple windows first", purpose="experiment",
+                    screening_plan="Compare moving averages and select only if better than the control."))
+                self.assertNotIn("observation", rejected)
+                self.assertNotIn("evaluation_seconds", rejected)
+                self.assertFalse(rejected["candidate_changed"])
+                self.assertEqual(engine.compare_hypotheses("study")["hypotheses"], [])
+                node = self.propose(engine, "Smoothing", "Check weekend demand")
+                trial, = await self.wait(engine, engine.run_hypothesis(
+                    "study", node, "Use the largest residual slice", based_on=[report["id"]],
+                    screening_plan="Compare smoothing strengths on the same sample and select the best."))
+                self.assertEqual(measured, [trial["id"]])
+                self.assertEqual(trial["observation"]["score"], 2.25)
+                self.assertIn("A 2.5", trial["report_sections"]["screening_results"])
+                self.assertEqual(engine.state("study")["exploration"]["progress"]["improved_at"], [3])
+                replay, = await self.wait(engine, engine.reproduce("study", trial["id"], "Check run-to-run variance"))
+                self.assertEqual(measured, [trial["id"], replay["id"]])
+            finally:
+                await engine.close()
 
     async def test_concurrent_reuse_retains_provenance_and_verification(self):
         with tempfile.TemporaryDirectory() as directory, patch("eevee.research.engine.cli", return_value="fake"):
@@ -83,6 +174,8 @@ class RunOverlapTests(unittest.IsolatedAsyncioTestCase):
                                  {"attempt_id": one["id"], "observation_id": one["observation"]["id"]})
                 self.assertEqual(two["observation"]["id"], "obs-" + two["id"])
                 self.assertEqual(two["artifact"], one["artifact"])
+                self.assertNotIn("evaluation_seconds", two)
+                self.assertNotIn("best_at_dispatch", two["observation"]["comparisons"])
                 state = engine.state("study")
                 self.assertEqual(state["exploration"]["reused_evaluations"], 1)
                 self.assertEqual(state["exploration"]["primary_artifacts_per_family"], {"calendar": 1})

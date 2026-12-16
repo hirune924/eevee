@@ -7,13 +7,35 @@ import os
 import shlex
 import shutil
 import sys
+import tomllib
 from importlib.util import find_spec
 from pathlib import Path
 
 import httpx
 
 from .agents.cli import AUTH_OVERRIDES, cli, stdio_mcp_arguments
+from .research.routing import DEFAULT_SECONDARY_RATIO, secondary_config
 from .transport import INTERFACE_CHANNEL, ensure_service, transport
+
+
+def codex_search_override(arguments):
+    """Propagate explicit search preferences independently of shell network access."""
+    mode = None
+    args = iter(arguments)
+    for arg in args:
+        if arg == "--":
+            break
+        if arg == "--search":
+            mode = "live"
+        elif arg in ("-c", "--config") or arg.startswith(("--config=", "-c=")):
+            setting = next(args, "") if "=" not in arg else arg.split("=", 1)[1]
+            key, _, value = setting.partition("=")
+            if key.strip() == "web_search":
+                try:
+                    mode = tomllib.loads(setting)["web_search"]
+                except tomllib.TOMLDecodeError:
+                    mode = value.strip()
+    return mode if mode in ("live", "indexed", "cached", "disabled") else None
 
 
 def native_command(provider, socket, channel, model):
@@ -22,7 +44,10 @@ def native_command(provider, socket, channel, model):
     hook = shlex.join([sys.executable, "-m", "eevee.run_bridge", "hook", provider])
     if provider == "codex":
         rules = '[{hooks=[{type="command",command=' + json.dumps(hook) + ',timeout=5}]}]'
-        command.extend(("-c", f"hooks.SessionStart={rules}",
+        # Set only the reviewer. Native overrides passed after -- take precedence.
+        # The service reads the effective reviewer from the Interface turn on start and resume.
+        command.extend(("-c", 'approvals_reviewer="auto_review"',
+                        "-c", f"hooks.SessionStart={rules}",
                         "-c", 'mcp_servers.eevee.tools.research_review.approval_mode="approve"'))
     else:
         rules = [{"hooks": [{"type": "command", "command": hook, "timeout": 5}]}]
@@ -35,22 +60,36 @@ def native_command(provider, socket, channel, model):
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["view"]:
+        from .viewer import main as view
+
+        return view(argv[1:])
     explicit_run = argv[:1] == ["run"]
     if explicit_run:
         argv = argv[1:]
     parser = argparse.ArgumentParser(
         prog="eevee run" if explicit_run else "eevee",
         description="Open Codex or Claude Code with Eevee research.",
-        epilog="Pass native CLI options or resume commands after --.",
+        epilog="Use 'eevee view' for the research viewer. Pass native CLI options or resume commands after --.",
     )
     parser.add_argument("--provider", choices=("codex", "claude"))
     parser.add_argument("--cwd", type=Path, default=Path.cwd())
     parser.add_argument("--model")
+    parser.add_argument("--secondary", choices=("codex", "claude"),
+                        help="second provider for Executors and strategy reviews in new studies")
+    parser.add_argument("--secondary-model", help="model for the second provider (default: its native model)")
+    parser.add_argument("--secondary-ratio", type=float, metavar="FRACTION",
+                        help=f"target share of Executor assignments (default {DEFAULT_SECONDARY_RATIO}, 0 for reviews only)")
+    parser.add_argument("--max-attempts", type=int, help="maximum Executor dispatches for a new study (default unlimited)")
     parser.add_argument("--finalize", metavar="STUDY_ID", help="score a frozen candidate or read its final status")
     parser.add_argument("--holdout", type=Path, help="operator-side JSON bundle for --finalize")
     parser.add_argument("prompt", nargs="?")
     split = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:split])
+    if not args.secondary and (args.secondary_model is not None or args.secondary_ratio is not None):
+        parser.error("--secondary-model and --secondary-ratio require --secondary")
+    if args.max_attempts is not None and (args.max_attempts < 1 or args.finalize):
+        parser.error("--max-attempts requires a positive integer and a new study")
     project = args.cwd.expanduser().resolve()
     if not project.is_dir():
         parser.error(f"No such project directory: {project}")
@@ -58,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         from .evaluation.holdout import finalize_run
         from .evaluation.sandbox import SandboxError
 
-        if args.prompt or args.provider or args.model or split != len(argv):
+        if args.prompt or args.provider or args.model or args.secondary or split != len(argv):
             parser.error("--finalize runs locally without native chat options")
         try:
             report = asyncio.run(finalize_run(project, project / ".eevee" / "service", args.finalize, args.holdout))
@@ -69,22 +108,38 @@ def main(argv: list[str] | None = None) -> int:
     if args.holdout:
         parser.error("--holdout requires --finalize")
     provider = args.provider or ("codex" if shutil.which("codex") else "claude")
-    if provider == "claude" and find_spec("claude_agent_sdk") is None:
-        parser.error("Install Claude support with uv sync --extra claude or launch with uv run --extra claude.")
     try:
+        settings = {"provider": provider, "model": args.model}
+        if args.secondary:
+            secondary = {"provider": args.secondary, "model": args.secondary_model}
+            if args.secondary_ratio is not None:
+                secondary["ratio"] = args.secondary_ratio
+            settings["secondary"] = secondary_config(provider, secondary)
+        if "claude" in (provider, args.secondary) and find_spec("claude_agent_sdk") is None:
+            parser.error("Install Claude support with uv sync --extra claude or launch with uv run --extra claude.")
         cli(provider)
+        if args.secondary:
+            cli(args.secondary)
         socket = ensure_service(project)
         with transport(socket) as client:
-            response = client.post("/v1/channels", json={"provider": provider, "model": args.model})
+            if args.max_attempts is not None:
+                settings["max_attempts"] = args.max_attempts
+            if provider == "codex" and (search := codex_search_override(argv[split + 1:])):
+                settings["web_search"] = search
+            response = client.post("/v1/channels", json=settings)
             response.raise_for_status()
-        channel = response.json()["channel"]
+        data = response.json()
+        if args.secondary and data.get("secondary") != settings["secondary"]:
+            parser.error("This project's running Eevee service does not support hybrid studies. "
+                         "Restart the service after active work finishes, then try again.")
+        channel = data["channel"]
         command = native_command(provider, socket, channel, args.model)
     except (OSError, RuntimeError, ValueError, httpx.HTTPError) as error:
         parser.error(str(error))
     command.extend(argv[split + 1:])
     if args.prompt:
         command.extend(("--", args.prompt))
-    overrides = AUTH_OVERRIDES[provider]
+    overrides = AUTH_OVERRIDES[provider] + AUTH_OVERRIDES.get(args.secondary, ())
     env = {key: value for key, value in os.environ.items() if key not in overrides}
     env[INTERFACE_CHANNEL] = channel
     os.chdir(project)

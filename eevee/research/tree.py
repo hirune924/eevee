@@ -1,17 +1,23 @@
 """Persistent hypotheses and an evidence view over the study's attempts."""
 
 from collections import defaultdict
+from functools import cached_property
 from uuid import uuid4
+
+from . import evidence as sources
+from .solution_map import SolutionMap
 
 
 ACTIVE_ATTEMPTS = {"queued", "running"}
-HYPOTHESIS_DETAILS = ("mechanism", "mechanism_family", "failure_pattern", "prediction", "implementation_check",
-                      "expected_cost")
-EVIDENCE_OUTCOMES = ("measured", "unassessed", "failed")
+HYPOTHESIS_DETAILS = ("title", "assumptions", "mechanism", "mechanism_family", "failure_pattern",
+                      "prediction", "implementation_check")
+EVIDENCE_OUTCOMES = ("measured", "observed", "unassessed", "failed")
 
 
 def evidence_outcome(attempt):
     observation = attempt.get("observation") or {}
+    if observed_result(attempt):
+        return "observed"
     if attempt["status"] == "failed" or implementation_status(observation) == "failed":
         return "failed"
     return "measured" if observation.get("score") is not None else "unassessed"
@@ -28,15 +34,41 @@ def measured_change(attempt):
     return (attempt["status"] == "completed" and bool(attempt.get("artifact"))
             and attempt["artifact"] != attempt.get("base")
             and not (attempt.get("verification") or {}).get("evaluation")
-            and attempt.get("observation", {}).get("score") is not None
+            and (attempt.get("observation") or {}).get("score") is not None
             and implementation_status(attempt["observation"]) != "failed")
+
+
+def observed_result(attempt):
+    return (attempt["status"] == "completed"
+            and (attempt.get("observation") or {}).get("outcome") == "observed")
+
+
+def diagnostic_report(attempt):
+    """A diagnostic or a screen without a selected change needs no repeat of the primary evaluation."""
+    purpose = ((attempt.get("context") or {}).get("purpose") or "").strip().casefold()
+    screened = attempt.get("screening_plan") and (attempt.get("report_sections") or {}).get("screening_results")
+    return ((purpose in {"diagnostic", "explore"} or bool(screened)) and attempt["status"] == "completed"
+            and not attempt.get("verification") and attempt.get("candidate_changed") is False
+            and bool((attempt.get("report") or "").strip()) and not (attempt.get("observation") or {}).get("failure_kind"))
 
 
 class HypothesisTree:
     def __init__(self, store, run):
         self.store, self.run = store, run
         self.root_id = run["id"]
+        self.solution_map = SolutionMap(store, self.root_id)
         self.attempts = store.list("attempt", self.root_id)
+        self.plans = defaultdict(list)
+        for plan in store.list("experiment_plan", self.root_id):
+            self.plans[plan["attempt_id"]].append(plan)
+        reviews = {item["id"]: item for item in store.list("attempt_review", self.root_id)}
+        for attempt in self.attempts:
+            self.solution_map.attach_decision(attempt)
+            if versions := self.plans.get(attempt["id"]):
+                attempt["plan"] = versions[-1]
+            review = reviews.get(attempt["id"])
+            if review and review.get("observation_revision") == attempt.get("observation_revision"):
+                attempt["review"] = review
         self.by_attempt = {item["id"]: item for item in self.attempts}
         self.attempt_order = {item["id"]: index for index, item in enumerate(self.attempts)}
         self.nodes = {self.root_id: {"id": self.root_id, "run_id": self.root_id, "parent_id": None,
@@ -58,6 +90,10 @@ class HypothesisTree:
                     "hypothesis": attempt.get("goal", ""), "rationale": attempt.get("reason", ""), "test": "",
                     "based_on": attempt.get("based_on", []),
                 }
+        self.solution_map.mount(self.nodes, self.direct)
+        self.solution_map.annotate(self.nodes)
+        self.page_changes = {node: changes for node, refs in self.solution_map.refs.items()
+                             if (changes := sources.changes(self, refs))}
         self.children = defaultdict(list)
         self.by_mechanism = defaultdict(set)
         for node_id, item in self.nodes.items():
@@ -85,28 +121,51 @@ class HypothesisTree:
             yield node
             node_id = node["parent_id"]
 
+    def approach(self, node_id):
+        return next((n for n in self.ancestors(node_id) if n.get("kind") == "approach"), None)
+
     def direction(self, node_id):
         chain = list(self.ancestors(node_id))
-        branch = chain[-2] if len(chain) > 1 else chain[0]
+        branch = next((n for n in chain if n.get("kind") == "approach"), None)
+        if branch is None:
+            branch = chain[-2] if len(chain) > 1 else chain[0]
+            if branch.get("kind") == "shared" and len(chain) > 2:
+                branch = chain[-3]
         family = next((node["mechanism_family"] for node in chain if node.get("mechanism_family")),
-                      branch.get("mechanism") or branch["id"])
+                      branch.get("mechanism") or branch.get("direction_id") or branch["id"])
         return branch["id"], family.casefold()
 
     def observation_order(self, attempt):
         return attempt.get("observation_revision", 0), self.attempt_order[attempt["id"]]
 
-    def pruning(self, node_id):
-        for node in self.ancestors(node_id):
-            history = node.get("branch_history") or []
-            if history and history[-1]["action"] == "prune":
-                return {"hypothesis_id": node["id"], **history[-1]}
+    @cached_property
+    def submissions(self):
+        """Distinct candidate artifacts in completion order, regardless of evaluation type or success."""
+        candidates = []
+        seen = set()
+        for attempt in sorted(self.attempts, key=self.observation_order):
+            if attempt["status"] != "completed" or attempt.get("verification"):
+                continue
+            artifact = attempt.get("artifact")
+            observation = attempt.get("observation") or {}
+            if not artifact or artifact in seen or artifact == attempt.get("base") or observation.get("reused_from"):
+                continue
+            # A report can add diagnostic files. Legacy records may only have an observation.
+            if attempt.get("delivered") != "candidate" and (attempt.get("delivered") or not observation):
+                continue
+            seen.add(artifact)
+            candidates.append(attempt)
+        return candidates
+
+    def deferral(self, node_id):
+        history = self.node(node_id).get("branch_history") or []
+        if history and history[-1]["action"] in {"defer", "prune"}:
+            return history[-1]
         return None
 
     def new_hypothesis(self, hypothesis, rationale, test, parent_id, based_on, *, details=None):
         parent_id = parent_id or self.root_id
         self.node(parent_id)
-        if self.pruning(parent_id):
-            raise ValueError("Reopen the pruned branch before adding a hypothesis to it.")
         if not all(value.strip() for value in (hypothesis, rationale, test)):
             raise ValueError("Describe the hypothesis, why it is worth testing, and the observation that would test it.")
         return {"id": uuid4().hex, "run_id": self.root_id, "parent_id": parent_id, "hypothesis": hypothesis.strip(),
@@ -122,29 +181,45 @@ class HypothesisTree:
 
     def frontier(self):
         return {key: status for key in self.nodes if key != self.root_id
-                and (status := self.local_status(key)) in {"pending", "needs_retry"} and not self.pruning(key)}
+                and (status := self.local_status(key)) in {"pending", "needs_retry"}}
+
+    def unreviewed(self):
+        return [item["id"] for item in sorted(self.attempts, key=self.observation_order)
+                if item["status"] not in ACTIVE_ATTEMPTS and not item.get("review")]
 
     def local_status(self, node_id):
+        if kind := self.node(node_id).get("kind"):
+            return kind
         attempts = self.direct[node_id]
         if any(item["status"] in ACTIVE_ATTEMPTS for item in attempts):
             return "running"
-        if any(measured_change(item) if self.run.get("evaluation") else item["status"] == "completed"
+        reports = [a for a in attempts if a.get("delivered") == "report" and a["status"] == "completed"]
+        attempts = [a for a in attempts if a.get("delivered") not in {"report", "unconfirmed"}]
+        evaluation = self.run.get("evaluation")
+        if any(observed_result(item) or diagnostic_report(item)
+               or (measured_change(item) if evaluation else item["status"] == "completed")
                for item in attempts):
             return "tested"
-        return "needs_retry" if attempts else "pending"
+        if reports:
+            return "reported"
+        return "needs_retry" if self.direct[node_id] else "pending"
 
     def score_key(self, attempt):
         score = attempt["observation"]["score"]
         return -score if (self.run.get("evaluation") or {}).get("direction") == "minimize" else score
 
     def starting_attempt(self, node_id):
+        evaluation = self.run.get("evaluation")
+        if evaluation and evaluation.get("mode") == "observations":
+            return None
         for node in self.ancestors(node_id):
             attempts = self.direct[node["id"]]
-            if self.run.get("evaluation"):
+            if evaluation:
                 candidate = max((item for item in attempts if measured_change(item)), key=self.score_key, default=None)
             else:
                 candidate = next((item for item in reversed(attempts)
-                                  if item["status"] == "completed" and item.get("artifact")), None)
+                                  if item["status"] == "completed" and item.get("artifact")
+                                  and item.get("delivered") not in {"report", "unconfirmed"}), None)
             if candidate:
                 return candidate
         return None
@@ -158,6 +233,7 @@ class HypothesisTree:
             raise ValueError("Give a finding and cite resolved attempts from this hypothesis or its descendants.")
         synthesis = {"summary": summary.strip(), "evidence": evidence, "observed_count": len(observed),
                      "observation_revision": max((item.get("observation_revision", 0) for item in observed), default=0)}
+        synthesis["references"] = sources.bind(self, [], evidence)
         if conditions:
             synthesis["conditions"] = conditions
         if open_question:
@@ -170,7 +246,7 @@ class HypothesisTree:
 
     def search(self, node_id=None, mechanism=None, outcome=None, before=None, limit=20):
         if outcome not in (*EVIDENCE_OUTCOMES, "regression", None):
-            raise ValueError("Use measured, unassessed, failed, or regression as an evidence outcome.")
+            raise ValueError("Use measured, observed, unassessed, failed, or regression as an evidence outcome.")
         scope = self.node(node_id or self.root_id)
         subtree = set(self.subtree(scope["id"]))
         if mechanism:
@@ -196,11 +272,11 @@ class HypothesisTree:
 
     def edit_branch(self, node_id, action, reason, evidence):
         node = self.node(node_id)
-        if node_id == self.root_id or action not in {"prune", "reopen"} or not reason.strip():
-            raise ValueError("Choose a hypothesis branch and give a reason for pruning or reopening it.")
+        if node_id == self.root_id or action not in {"defer", "reopen"} or not reason.strip():
+            raise ValueError("Choose a hypothesis branch and give a reason for the priority change.")
         history = node.get("branch_history") or []
-        if action == "reopen" and (not history or history[-1]["action"] != "prune"):
-            raise ValueError("Reopen the hypothesis where pruning was recorded.")
+        if action == "reopen" and not self.deferral(node_id):
+            raise ValueError("Choose the hypothesis where the deferral was recorded.")
         decision = {"action": action, "reason": reason.strip(), "evidence": evidence}
         return node | {"branch_history": [*history, decision]}
 
@@ -210,12 +286,6 @@ class HypothesisTree:
         wanted = set(selected) if selected is not None else set(order)
         if not wanted.issubset(order):
             raise ValueError("Compare hypotheses in the requested branch and study.")
-        pruned = {anchor: self.pruning(anchor)}
-        for key in order[1:]:
-            node = self.nodes[key]
-            history = node.get("branch_history") or []
-            pruned[key] = ({"hypothesis_id": key, **history[-1]} if history and history[-1]["action"] == "prune"
-                           else pruned[node["parent_id"]])
         aggregates = {}
         views = {}
         for key in reversed(order):
@@ -240,8 +310,7 @@ class HypothesisTree:
                                "best": best, "recent": recent, "last_regression": regression}
             if key not in wanted:
                 continue
-            pruning = pruned[key]
-            status = "root" if key == self.root_id else ("pruned" if pruning else self.local_status(key))
+            status = "root" if key == self.root_id else self.local_status(key)
             knowledge = {
                 "observed_count": counted, "outcomes": counts, "observation_revision": revision,
                 "recent_findings": [finding(item) for item in recent],
@@ -249,11 +318,14 @@ class HypothesisTree:
                 "last_regression": finding(regression) if regression else None,
             }
             if synthesis := node.get("synthesis"):
-                stale = (counted > synthesis["observed_count"] or revision > synthesis.get("observation_revision", revision))
+                stale = (counted != synthesis["observed_count"] or revision != synthesis.get("observation_revision", revision)
+                         or key in self.page_changes or bool(sources.changes(self, synthesis.get("references", []))))
                 knowledge["synthesis"] = synthesis | {"has_new_observations": stale,
                                                      "previous_versions": len(node.get("synthesis_history", []))}
             public = {field: value for field, value in node.items() if field != "synthesis_history"}
-            views[key] = public | {"status": status, "children": self.children[key], "pruned": pruning,
+            if self.solution_map.fields and not node.get("kind") and (branch := self.approach(key)):
+                public.update(direction_id=branch["direction_id"], field_id=branch["field_id"])
+            views[key] = public | {"status": status, "children": self.children[key], "deferred": self.deferral(key),
                                  "attempt_ids": [item["id"] for item in self.direct[key]], "knowledge": knowledge}
         return [views[key] for key in order if key in views]
 
@@ -261,8 +333,10 @@ class HypothesisTree:
 def is_regression(attempt):
     observation = attempt.get("observation") or {}
     contrasts = observation.get("comparisons") or {}
+    # Missing a stronger candidate on a different branch is not a regression on this branch.
     return (measured_change(attempt)
-            and any(contrast.get("effect") == "worse" for contrast in contrasts.values()))
+            and any(contrast.get("effect") == "worse" for key, contrast in contrasts.items()
+                    if key != "best_at_dispatch"))
 
 
 def recovery_status(attempt):
@@ -277,11 +351,12 @@ def finding(attempt):
     score = observation.get("score")
     artifact = attempt.get("artifact")
     return {
+        "plan": attempt.get("plan"), "decision_id": attempt.get("decision_id"), "delivered": attempt.get("delivered"),
         "attempt_id": attempt["id"], "hypothesis_id": attempt.get("hypothesis_id", attempt["id"]),
         "status": attempt["status"], "execution_status": attempt.get("execution_status"),
         "observation_revision": attempt.get("observation_revision"),
         "outcome": observation.get("outcome"), "score": score,
-        "evaluation_status": ("reused" if observation.get("reused_from")
+        "evaluation_status": ("reused" if observation.get("reused_from") else "observed" if observed_result(attempt)
                               else "measured" if score is not None else "not_assessed"),
         "implementation_status": implementation_status(observation),
         "candidate_changed": artifact != attempt.get("base") if artifact else None,
@@ -292,8 +367,14 @@ def finding(attempt):
         "evaluation_error": (observation.get("error") or "")[:800],
         "comparisons": observation.get("comparisons", {}),
         "verification": attempt.get("verification"),
+        "screening_plan": attempt.get("screening_plan"),
+        "executor_seconds": attempt.get("executor_seconds"),
+        "evaluation_seconds": attempt.get("evaluation_seconds"),
         "control_observation": observation.get("control_observation"),
         "metrics": observation.get("metrics", {}),
         "checks": observation.get("checks", {}),
+        "summary": (observation.get("summary") or "")[:800],
+        "report_sections": attempt.get("report_sections"),
+        "review": attempt.get("review"),
         "report": (attempt.get("report") or attempt.get("error") or "")[:800],
     }

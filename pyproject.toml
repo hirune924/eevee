@@ -23,3 +23,6 @@ eevee = "eevee.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["eevee", "eevee.*"]
+
+[tool.setuptools.package-data]
+"eevee.viewer" = ["static/*.html", "static/*.css", "static/*.js"]
