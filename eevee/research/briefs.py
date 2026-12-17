@@ -84,7 +84,7 @@ def live(tree):
         "strategy_version": history[-1]["change_id"] if history else None,
         "user_revision": len(tree.run.get("notes", [])),
         "interaction": interaction_state(tree.run),
-        "active": [present(a, "id", "hypothesis_id", "status", "title", "provider", "routing_reason") |
+        "active": [present(a, "id", "hypothesis_id", "status", "title", "provider", "routing_reason", "workload") |
                    {"plan_revision": (a.get("plan") or {}).get("revision", 0)} for a in active],
         "awaiting_approval": [a.get("subject") for a in tree.store.list("approval", tree.root_id)
                               if a["status"] == "pending"],
@@ -120,7 +120,7 @@ def overview(state, offset):
     return {
         "run": present(state["run"], "id", "status", "goal", "user_request", "notes", "completion_condition",
                        "user_revision", "note_revisions", "reviewed_through", "pending_history", "interaction",
-                       "max_attempts", "evaluation_contract_id", "secondary"),
+                       "max_attempts", "compute_slots", "evaluation_contract_id", "secondary"),
         "root_id": state["root_id"], "totals": totals, "offset": offset,
         "next_offset": end if end < max(totals.values()) else None,
         "statuses": dict(Counter(node["status"] for node in nodes)),

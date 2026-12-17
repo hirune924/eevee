@@ -6,7 +6,7 @@
 
 Eevee は、期待した効果が得られなかった実験や未検証の対案も記録します。以前の分岐に戻って前提を問い直すことも、探索を自律的に進めさせることもできます。Claude Code と Codex は単独でも併用でも利用できます。
 
-[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [探索の仕組み](#探索の仕組み) · [ハイブリッド運用](#ハイブリッド運用) · [ドキュメント](docs/README.md) · [MIT ライセンス](LICENSE)
+[English](README.md) · **日本語**  |  [クイックスタート](#クイックスタート) · [探索の仕組み](#探索の仕組み) · [ハイブリッド運用](#ハイブリッド運用) · [計算枠](#計算枠) · [ドキュメント](docs/README.md) · [MIT ライセンス](LICENSE)
 
 ## 探索の仕組み
 
@@ -22,7 +22,7 @@ Coordinator は、期待できる改善幅と仮説の確度に加え、成功�
 
 - **解法の地図** — 研究 Wiki に、関連分野ごとのアプローチ、成立条件、未解決の問いを整理します。まだ仮説を立てていない領域も次の探索対象に含めます。
 - **仮説木** — 各仮説に実験、コードの変更、検証結果を紐づけます。子の実験から得た知見を親に集約し、研究を再開した後も仮説の選択に活かします。
-- **独立評価** — 評価コマンドを指定すると、保存した候補のコピーを使って採点します。単一の目的関数、複数の指標、テストの成否に対応します。定性的な研究では、報告や成果物を直接検討できます。
+- **独立評価** — Executor が候補を提出すると、保存したコピーに対して指定の評価コマンドを実行します。単一の目的関数、複数の指標、テストの成否に対応します。調査報告だけの場合は採点を省きます。どちらの場合も、得られた知見や検証の限界、次の実験案を Coordinator に渡します。
 
 ## クイックスタート
 
@@ -79,16 +79,49 @@ uv run eevee view --lang ja --cwd ../my-project
 
 ## ハイブリッド運用
 
-Interface と Coordinator をメインのエージェントに固定し、Executor への依頼の一部をもう一方に割り当てます。事前に両方の CLI にログインしてください。
+事前に両方の CLI にログインしてください。メインが Interface と Coordinator を担当し、サブが Executor への依頼の一部を引き受けます。探索が停滞したときは、Coordinator がサブに独立した見解を求めることもできます。両方のサービスがプロジェクトのコードや研究記録を扱う場合があります。
+
+**Codex をメイン、Claude Code をサブ**にする場合は、研究対象のディレクトリで次のコマンドを実行します。`../eevee` は Eevee をクローンした場所に置き換えてください。`--project` で Eevee 本体の Python 環境を選び、`--cwd "$PWD"` で現在のディレクトリを研究対象に指定します。
 
 ```bash
-uv run --extra claude eevee --provider claude --secondary codex --lang ja --cwd ../my-project
+uv run --project ../eevee --extra claude eevee --cwd "$PWD" --lang ja \
+  --provider codex --secondary claude \
+  --secondary-permission-mode auto --compute-slots 1
+```
+
+**Claude Code をメイン、Codex をサブ**にする場合も、同じディレクトリから起動します。
+
+```bash
+uv run --project ../eevee --extra claude eevee --cwd "$PWD" --lang ja \
+  --provider claude --secondary codex --compute-slots 1
 ```
 
 - `--secondary-ratio` は、サブのエージェントに割り当てる依頼件数の目標比率です。既定は `0.2` で、`0` にすると戦略相談だけを任せます。
 - `--model` と `--secondary-model` で、それぞれのモデルを指定できます。省略すると各 CLI の既定モデルを使います。
 
-探索が停滞したときや、複数の手法が同じ前提に依存しているときは、Coordinator がもう一方のエージェントに独立した見解を求められます。併用時は両方のサービスがプロジェクトのコードや研究記録を扱う場合があります。
+### サブの Claude Code の承認設定
+
+`--secondary claude` を指定した場合、既定では Codex の審査設定に従います。Codex が自動審査なら Claude 自身の `auto` を、手動審査なら `default` を使います。Codex が読み取り専用の場合は、以下の指定にかかわらず Claude の `plan` が優先されます。
+
+| オプション | Claude Code によるツール実行の審査 |
+| --- | --- |
+| `--secondary-permission-mode auto` | Claude が操作を自動審査します。利用できるかどうかはモデルや組織の設定によります。 |
+| `--secondary-permission-mode default` | Claude の通常の権限ルールを適用し、必要に応じてユーザーに承認を求めます。 |
+| `--secondary-permission-mode acceptEdits` | 作業範囲内のファイル編集を自動で許可します。その他の操作では承認を求められることがあります。 |
+
+この設定は、研究の進め方を決める **Plan・Interactive・Auto** とは独立しています。確認画面が表示されなかった場合や、回答せずに閉じた場合は、依頼が保留されます。Interface に再表示を依頼してください。
+
+## 計算枠
+
+CPU や GPU を共有する場合、`--compute-slots 1` を指定すると、計算負荷の高い実験と開発評価を合わせて一度に 1 件ずつ実行します。`--compute-slots 2` なら同時に 2 件まで実行できます。設定は研究ごとに適用され、単独運用でも併用でも使えます。新規研究で省略すると並行数に上限はありません。
+
+資料調査やコード編集は並行して進められます。軽い作業から負荷の高い処理に移る際は Executor が計算枠を取得します。どの試行が実行中で、どの試行が枠を待っているかは Interface に尋ねてください。GPU 番号の割り当て、スレッド数の制限、別の研究との調整は行いません。
+
+### 既存の研究に設定を適用する
+
+1. Interface に研究の一時停止を依頼します。更新後に旧サービスの警告が出た場合は、そのプロジェクトの全研究を一時停止します。研究対象のディレクトリで `lsof -nP .eevee/service/service.lock` を実行し、該当する `eevee.run_service` のプロセスを確認して、それだけを終了してください。次回の起動時に Eevee が新しいサービスを立ち上げます。
+2. 同じプロジェクトとメインの CLI で Eevee を起動します。併用時は `--extra claude` を付けてください。サブの Claude の承認設定を変更する場合は `--secondary claude` と `--secondary-permission-mode` を併せて指定します。
+3. `/resume` で元の会話を開き、Interface に研究の再開を依頼します。計算枠と承認モードは、新しい値を指定した項目だけが更新されます。
 
 ## ドキュメントと開発
 

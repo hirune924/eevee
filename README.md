@@ -6,7 +6,7 @@ Start with a codebase and a research question. From a single CLI session, you ca
 
 Eevee keeps a persistent record of the search, including negative results and untested alternatives. You can revisit an earlier branch, challenge an assumption, or leave the team to explore autonomously. Use either CLI on its own or combine both in one study.
 
-**English** · [日本語](README.ja.md)  |  [Quickstart](#quickstart) · [Research workflow](#research-workflow) · [Hybrid execution](#hybrid-execution) · [Docs](docs/README.md) · [MIT License](LICENSE)
+**English** · [日本語](README.ja.md)  |  [Quickstart](#quickstart) · [Research workflow](#research-workflow) · [Hybrid execution](#hybrid-execution) · [Compute slots](#compute-slots) · [Docs](docs/README.md) · [MIT License](LICENSE)
 
 ## Research workflow
 
@@ -22,7 +22,7 @@ The Coordinator prioritizes hypotheses by expected improvement, confidence, and 
 
 - **Solution map.** The research wiki organizes approaches by field, assumptions, and open questions. It includes directions that have yet to be tested.
 - **Hypothesis tree.** Each branch connects a hypothesis to its experiments, code changes, and results. Findings from child branches inform subsequent decisions, including after a study resumes.
-- **Independent evaluation.** When you supply an evaluation command, Eevee runs it on a saved copy of the candidate. It supports scalar objectives, multiple metrics, and pass/fail checks. For qualitative studies, the Coordinator can review reports and artifacts directly.
+- **Independent evaluation.** When an Executor submits a candidate, Eevee runs your evaluation command on a saved copy. It supports scalar objectives, multiple metrics, and pass/fail checks. Investigation reports skip scoring. In both cases, the Coordinator receives the findings, limitations, and proposed next experiments.
 
 ## Quickstart
 
@@ -79,16 +79,49 @@ The viewer has its own `--lang en` or `--lang ja` option. Changing the display l
 
 ## Hybrid execution
 
-Keep the Interface and Coordinator on the primary agent and assign a share of Executor tasks to the other provider. Sign in to both CLIs first.
+Sign in to both CLIs. The primary provider runs the Interface and Coordinator. The secondary provider takes a share of Executor assignments and can give an independent assessment when progress stalls. Both providers may process project code and research records.
+
+**Codex as primary, Claude Code as secondary.** Run this from your research project. Replace `../eevee` with the path to the Eevee checkout. `--project` selects Eevee's Python environment and `--cwd "$PWD"` keeps the study in the current directory.
 
 ```bash
-uv run --extra claude eevee --provider claude --secondary codex --cwd ../my-project
+uv run --project ../eevee --extra claude eevee --cwd "$PWD" \
+  --provider codex --secondary claude \
+  --secondary-permission-mode auto --compute-slots 1
+```
+
+**Claude Code as primary, Codex as secondary.** Run this from the same directory.
+
+```bash
+uv run --project ../eevee --extra claude eevee --cwd "$PWD" \
+  --provider claude --secondary codex --compute-slots 1
 ```
 
 - `--secondary-ratio` sets the target fraction of Executor assignments for the secondary provider (default `0.2`). Set it to `0` to reserve the secondary provider for strategy reviews.
 - `--model` and `--secondary-model` select the respective models. By default, each CLI uses its configured model.
 
-The Coordinator can request an independent assessment when progress stalls or several approaches rely on the same assumption. Both providers may process project code and research records in a hybrid study.
+### Claude Code approvals
+
+With `--secondary claude`, Eevee follows the Codex reviewer by default. Codex auto-review selects Claude's own `auto` mode. Manual review selects `default`. A read-only Codex session takes precedence and selects Claude's `plan` mode.
+
+| Option | How Claude Code handles tool requests |
+| --- | --- |
+| `--secondary-permission-mode auto` | Claude reviews actions with its own classifier, subject to model and organization support. |
+| `--secondary-permission-mode default` | Claude applies its standard permission rules and asks when approval is required. |
+| `--secondary-permission-mode acceptEdits` | Claude accepts file edits within the workspace. Other operations may still require approval. |
+
+These settings are independent of the study's **Plan**, **Interactive**, and **Auto** modes. If a confirmation dialog closes without an answer or fails to appear, the request stays pending. Ask the Interface to show it again.
+
+## Compute slots
+
+Use `--compute-slots 1` on a shared CPU or GPU to run one compute-intensive experiment or development evaluation at a time. Use `--compute-slots 2` to allow two at once. The limit applies within one study, with either provider or both. A new study has no concurrency cap unless you specify one.
+
+The Coordinator can start research and editing in parallel. Executors request a slot before moving from light work to heavy computation. Ask the Interface which trials hold a slot and which are waiting. Slots do not pin GPU devices, cap threads, or coordinate separate studies.
+
+### Apply settings to an existing study
+
+1. Ask the Interface to pause the study. If Eevee reports an older service after an update, pause all studies in that project. From the project directory, use `lsof -nP .eevee/service/service.lock` to identify the process. Stop only the verified `eevee.run_service` process. Eevee starts the updated service on launch.
+2. Relaunch with the same project and primary provider. Include `--extra claude` for hybrid studies. To change Claude's permission mode, include both `--secondary claude` and `--secondary-permission-mode` with the desired value.
+3. Use `/resume` to reopen the original conversation, then ask the Interface to resume the study. The study keeps its saved slot count and permission override unless you supply new values.
 
 ## Documentation and development
 

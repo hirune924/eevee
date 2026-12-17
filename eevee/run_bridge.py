@@ -15,6 +15,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, create_model
 
 from .language import DEFAULT_LANGUAGE, LANGUAGES, study_language
+from .research.compute import Workload
 from .research.selection import HypothesisEstimate
 from .research.plans import ExperimentPlan
 from .research.evidence import Citation
@@ -53,7 +54,8 @@ STUDY_INSTRUCTIONS = (
     "Include a practical minimum improvement when specified by the user or the evaluation contract. "
     "Enable reuse_identical only when the development evaluator is documented as deterministic. "
     "Perform the attached Eevee study through its Coordinator and candidate workspaces. "
-    "If an approval is unanswered, tell the user it is still pending and wait for the user's next turn."
+    "If an approval is unanswered, tell the user it is still pending. Do not assume a dialog was displayed. "
+    "Wait for the user's next turn."
 )
 
 
@@ -72,7 +74,17 @@ class Evaluation(BaseModel):
     reuse_identical: bool | None = Field(default=None, description="Reuse matching results for deterministic evaluations.")
 
 
-class ApprovalResponse(BaseModel):
+class ElicitationForm(BaseModel):
+    @classmethod
+    def model_json_schema(cls, **kwargs):
+        # Codex rejects unknown keys on the enclosing MCP form, including Pydantic's
+        # model title. Field titles are valid and useful in the native dialog.
+        schema = super().model_json_schema(**kwargs)
+        schema.pop("title", None)
+        return schema
+
+
+class ApprovalResponse(ElicitationForm):
     confirm: bool = Field(description="Check this box only if you approve the operation shown above.")
 
 
@@ -201,21 +213,24 @@ def operator_server(connection):
             fields = {f"answer_{i + 1}": (str, Field(description=(native_questions[i].get("question", key)
                                                                   if i < len(native_questions) else key)))
                       for i, key in enumerate(questions)}
-            schema = create_model("ResearchAnswers", **fields)
+            schema = create_model("ResearchAnswers", __base__=ElicitationForm, **fields)
         elif japanese:
             schema = JapaneseRepeatableApprovalResponse if request.get("reusable") else JapaneseApprovalResponse
         else:
             schema = RepeatableApprovalResponse if request.get("reusable") else ApprovalResponse
+        problem = "No decision was received."
         try:
             result = await ctx.elicit(message, schema)
-        except (McpError, TimeoutError, ValueError):
+        except (McpError, TimeoutError, ValueError) as exc:
+            problem = f"The client could not complete the dialog ({type(exc).__name__})."
             result = None
         if result is None or result.action == "cancel":
             state = await call(context_ref, "status")
             if not any(item["id"] == request_id for item in state["approvals"]):
                 return {"status": "resolved", "request_id": request_id}
             return {"status": "pending", "request_id": request_id, "message": (
-                "No decision was received. The native request is still pending. " + STUDY_INSTRUCTIONS
+                f"{problem} The native request is still pending. Do not assume the dialog was displayed. "
+                "Wait for the user's next turn before retrying research_review."
             )}
         action, answers = result.action, None
         remember = False
@@ -315,6 +330,13 @@ def coordinator_server(connection, *, reader=False):
 
     if reader:
         @server.tool()
+        async def compute_slot(action: Literal["acquire", "release", "status"]) -> dict:
+            """Manage this Executor's shared CPU/GPU slot. Acquire before heavy work, including in light jobs.
+            If queued, repeat acquire until granted. Release after the processes finish, before doing light work.
+            A retry retains your position. Never release while a background computation is running."""
+            return await connection.call("/v1/agent", operation="compute_slot", action=action)
+
+        @server.tool()
         async def experiment_plan(intent: ExperimentPlan, previous_revision: int = 0) -> dict:
             """Share your own plan before substantial work. State the question, mechanism, test and new learning.
             For an independent perspective start with framing and search_terms. Questions and tests can be
@@ -407,7 +429,7 @@ def coordinator_server(connection, *, reader=False):
                              verification_evaluation: Evaluation | None = None, title: str | None = None,
                              screening_plan: str | None = None, from_baseline: bool = False,
                              decision_id: str | None = None, deliverable: Deliverable | None = None,
-                             request_id: str | None = None,
+                             request_id: str | None = None, workload: Workload | None = None,
                              decision_version: str | None = None, direction_id: str | None = None,
                              alternative: str | None = None, reconsider_when: str | None = None,
                              citations: list[Citation] | None = None) -> dict:
@@ -423,12 +445,13 @@ def coordinator_server(connection, *, reader=False):
         For related variants, use screening_plan to specify a matched comparison and how to choose
         the candidate to evaluate. Use purpose=diagnostic for a report-only check on unchanged code.
         Link decision_id to the strategy. Request a report, a candidate or auto for Executor choice.
+        Use workload=light for research or editing that can start without a compute slot. Default compute.
         Reuse request_id only when retrying the same dispatch. Give the trial a short title.
         """
         return await connection.call("/v1/agent", operation="hypothesis_run", hypothesis_id=hypothesis_id,
                                      reason=reason, goal=goal, from_attempt_id=from_attempt_id, based_on=based_on,
                                      compared_with=compared_with, purpose=purpose, title=title, screening_plan=screening_plan,
-                                     from_baseline=from_baseline,
+                                     from_baseline=from_baseline, workload=workload,
                                      decision_id=decision_id, deliverable=deliverable, request_id=request_id,
                                      decision_version=decision_version, direction_id=direction_id,
                                      alternative=alternative, reconsider_when=reconsider_when,
@@ -468,14 +491,17 @@ def coordinator_server(connection, *, reader=False):
     async def delegate(goal: str, reason: str | None = None, parent: str | None = None, based_on: list[str] | None = None,
                        purpose: str | None = None, title: str | None = None, decision_id: str | None = None,
                        deliverable: Deliverable | None = None, request_id: str | None = None,
+                       workload: Workload | None = None,
                        decision_version: str | None = None, direction_id: str | None = None,
                        alternative: str | None = None, reconsider_when: str | None = None,
                        citations: list[Citation] | None = None) -> dict:
         """Delegate an independent investigation or diagnostic. Give a reason or reuse decision_id and decision_version. Use
         deliverable=auto for independent design through submission, report for research, candidate for evaluation.
+        Use workload=light for research or editing that can start without a compute slot. Default compute.
         In hybrid studies, purpose=strategy_review asks the secondary provider for strategic advice as a report.
         Reuse request_id only to retry the same dispatch. For registered hypotheses use hypothesis_run."""
         return await connection.call("/v1/agent", operation="delegate", goal=goal, reason=reason, parent=parent,
+                                     workload=workload,
                                      decision_id=decision_id, deliverable=deliverable, request_id=request_id,
                                      decision_version=decision_version, direction_id=direction_id,
                                      alternative=alternative, reconsider_when=reconsider_when,

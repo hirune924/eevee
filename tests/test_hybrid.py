@@ -36,6 +36,11 @@ class HybridStartup(unittest.TestCase):
             self.assertEqual(executable, "/bin/codex")
             self.assertEqual(argv[-2:], ["--model", "model-A"])
             self.assertNotIn("model-B", argv)
+            main(["--secondary", "claude", "--secondary-permission-mode", "auto", "--compute-slots", "1"])
+            settings = client.post.call_args.kwargs["json"]
+            self.assertEqual(settings["secondary"]["permission_mode"], "auto")
+            self.assertEqual(settings["compute_slots"], 1)
+            self.assertNotIn("--permission-mode", launch.call_args.args[1])
             main(["--provider", "claude", "--secondary", "codex", "--secondary-ratio", "0"])
             self.assertEqual(launch.call_args.args[0], "/bin/claude")
             self.assertEqual(client.post.call_args.kwargs["json"]["secondary"]["ratio"], 0)
@@ -43,11 +48,13 @@ class HybridStartup(unittest.TestCase):
             client.post.return_value.json.return_value = {"channel": "legacy"}
             with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 main(["--secondary", "claude"])
-            self.assertEqual(launch.call_count, 2)
+            self.assertEqual(launch.call_count, 3)
 
     def test_invalid_settings_never_launch_a_service(self):
         with patch("eevee.cli.ensure_service") as service, redirect_stderr(io.StringIO()):
             for switches in [["--secondary", "codex"], ["--secondary-model", "other"], ["--secondary-ratio", "0"],
+                             ["--secondary-permission-mode", "auto"], ["--compute-slots", "0"],
+                             ["--secondary", "claude", "--secondary-permission-mode", "bypassPermissions"],
                              *[["--secondary", "claude", "--secondary-ratio", s] for s in ("nan", "-1", "1.1")]]:
                 with self.subTest(switches=switches), self.assertRaises(SystemExit):
                     main(["--provider", "codex", *switches])
@@ -56,6 +63,14 @@ class HybridStartup(unittest.TestCase):
             service.assert_not_called()
 
     def test_no_native_bypass_is_copied_across_providers(self):
+        policy = {"reviewer": "auto_review", "sandbox": "workspace-write", "roots": ["/other"]}
+        self.assertEqual(session_permissions("codex", "claude", policy), {"mode": "auto"})
+        self.assertEqual(session_permissions("codex", "claude", policy | {"reviewer": "user"}), {"mode": "default"})
+        self.assertEqual(session_permissions("codex", "claude", policy, secondary_mode="default"), {"mode": "default"})
+        readonly = policy | {"sandbox": "read-only"}
+        self.assertEqual(session_permissions("codex", "claude", readonly, secondary_mode="auto"), {"mode": "plan"})
+        with self.assertRaises(ValueError):
+            secondary_config("codex", {"provider": "claude", "permission_mode": "bypassPermissions"})
         self.assertEqual(session_permissions("codex", "claude", {"sandbox": "danger-full-access"}), {"mode": "default"})
         self.assertEqual(session_permissions("codex", "claude", {"sandbox": "read-only"}), {"mode": "plan"})
         self.assertEqual(session_permissions("claude", "codex", {"mode": "plan"})["sandbox"], "read-only")
@@ -82,7 +97,8 @@ class HybridStudy(unittest.IsolatedAsyncioTestCase):
         engine = self.engine
         engine.project = self.project.resolve()
         engine.coordinate = AsyncMock()
-        settings = {"provider": "claude", "model": "main", "secondary": {"provider": "codex", "ratio": 0.35}}
+        settings = {"provider": "claude", "model": "main", "secondary": {"provider": "codex", "ratio": 0.35},
+                    "compute_slots": 2}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://eevee") as client:
             channel = (await client.post("/v1/channels", json=settings)).json()
             client.headers["Authorization"] = "Bearer " + channel["channel"]
@@ -90,6 +106,7 @@ class HybridStudy(unittest.IsolatedAsyncioTestCase):
             request = dict(operation="start", context_ref=ref["context_ref"], goal="New study", command_id="cmd")
             started = (await client.post("/v1/interface", json=request)).json()
             self.assertEqual(started["secondary"], channel["secondary"])
+            self.assertEqual(started["compute_slots"], 2)
             self.assertEqual(started["secondary"]["ratio"], 0.35)
             self.assertEqual((await client.post("/v1/interface", json=request)).json()["id"], started["id"])
             key = started["id"]
@@ -99,6 +116,7 @@ class HybridStudy(unittest.IsolatedAsyncioTestCase):
             await engine.tasks.pop(key)
             resumed = engine.lookup("run", key)
             self.assertEqual(resumed["model"], "main")
+            self.assertEqual(resumed["compute_slots"], 2)
             self.assertEqual(resumed["secondary"], started["secondary"])
 
     async def test_queued_share_fresh_directions_affinity_and_no_agent_for_reproduction(self):

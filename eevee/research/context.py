@@ -75,7 +75,7 @@ def compact_node(node):
 
 def compact_attempt(attempt):
     item = present(attempt, "id", "hypothesis_id", "title", "status", "execution_status",
-                   "provider", "model", "requested_model", "routing_reason",
+                   "provider", "model", "requested_model", "routing_reason", "workload",
                    "candidate_changed", "executor_seconds", "evaluation_seconds", "recovery",
                    "decision_id", "decision_version", "direction_id", "deliverable", "delivered")
     if plan := attempt.get("plan"):

@@ -1,6 +1,7 @@
 """Build the native research messages from the evidence actually available."""
 
 import json
+import re
 
 from . import briefs, directions, interaction
 from .context import compact_knowledge, present, study_overview
@@ -10,7 +11,22 @@ from .routing import STRATEGY_REVIEW
 from .strategy import Strategy, decision_context, needs_attention
 
 
-PROMPT_VERSION = "p7"
+PROMPT_VERSION = "p9"
+COMPUTE_COORDINATION = (
+    "\nShare {slots} compute slot(s) across CPU/GPU-intensive experiments and evaluations. "
+    "Use workload=light in delegate or hypothesis_run to start research, design or editing in parallel. "
+    "A light Executor can acquire a slot when needed. Other assignments wait for a slot before starting. "
+    "Check tree_read(view='live').compute for holders and waiters. Queueing is not failure. "
+    "Delegate heavy computation to Executors and keep independent work moving."
+)
+COMPUTE_EXECUTION = (
+    "\nThis study shares {slots} compute slot(s). You start {initial} a slot. "
+    "Before CPU/GPU-heavy work (training, batch processing, benchmarks, parallel builds), "
+    "call compute_slot(action='acquire') and wait for granted=true, repeating acquire if queued. "
+    "One slot covers one heavy job. Wait for its processes to exit before releasing it. "
+    "Call compute_slot(action='release') during research, editing or other light work. "
+    "Eevee schedules independent evaluations separately."
+)
 HYBRID_PROMPT = (
     "\nYou remain the sole Coordinator. Eevee assigns Executors across providers. Keep the research "
     "question first. For an independent formulation use purpose=explore, for a counterargument use "
@@ -198,7 +214,8 @@ EXECUTOR_PROMPT = (
     "Explain what each source changes about the next experiment. Name the sources you actually "
     "consulted and report distinct mechanisms and tests that would distinguish them. Record access limits."
     " For an ablation, remove the named component only and report why the comparison remains controlled."
-    " At the end of the experiment return a JSON object with text fields: outcome (what was learned and "
+    " End with one JSON report. Put the explanation in its fields. If you include introductory prose, "
+    "put the report in a final fenced json block. Include text fields: outcome (what was learned and "
     "what evidence supports it), work (the concrete changes, checks, or commands you actually ran), and limitations "
     "(a specific reason the result could mislead, including bugs or changed conditions), and next_check "
     "(a concrete way to test that doubt). When screening, include screening_results (conditions, outcomes, "
@@ -210,10 +227,35 @@ EXECUTOR_PROMPT = (
 )
 
 
+_REPORT_BLOCK = re.compile(
+    r"^[ \t]*(?P<fence>`{3,}|~{3,})(?P<language>[^\r\n]*)\r?\n"
+    r"(?P<body>.*?)^[ \t]*(?P=fence)[ \t]*\r?$",
+    re.MULTILINE | re.DOTALL,
+)
+
+
 def executor_report(text):
+    """Read a single report, keeping the original response intact for the activity log."""
     body = text.strip()
-    if body.startswith("```") and body.endswith("```"):
-        body = body.partition("\n")[2].removesuffix("```")
+    if body.startswith("{") and (sections := _report_sections(body)):
+        return sections
+
+    # Prefer the last explicit submission over examples and evaluation logs.
+    # Keep a partial report for older Executors, without merging separate blocks.
+    submitted = None
+    fallback = {}
+    for block in _REPORT_BLOCK.finditer(body):
+        if block["language"].strip().casefold() not in ("json", ""):
+            continue
+        sections = _report_sections(block["body"])
+        if "submitted" in sections:
+            submitted = sections
+        elif block.span() == (0, len(body)) or "outcome" in sections or "proposals" in sections:
+            fallback = sections
+    return submitted or fallback
+
+
+def _report_sections(body):
     try:
         result = json.loads(body)
     except (ValueError, RecursionError):

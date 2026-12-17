@@ -25,11 +25,13 @@ from ..evaluation.sandbox import SandboxError
 from .context import DecisionFeed, compact_attempt, compact_knowledge, compact_node, evidence_digest, present, study_overview
 from . import briefs, directions, evidence as sources, interaction
 from .compaction import Compaction
+from .compute import ComputePool, validate_slots
 from .wiki import wiki
 from .history import TrialHistory
 from .overlap import evaluation_key, exploration_counts, overlap_hints, previous_evaluation
 from .plans import ExperimentPlan, board, in_flight
-from .prompts import (COORDINATOR_PROMPT, EXECUTOR_PROMPT, HYBRID_PROMPT, PROMPT_VERSION, completion_covers, coordinator_prompt,
+from .prompts import (COMPUTE_COORDINATION, COMPUTE_EXECUTION, COORDINATOR_PROMPT, EXECUTOR_PROMPT, HYBRID_PROMPT,
+                      PROMPT_VERSION, completion_covers, coordinator_prompt,
                       executor_prompt, executor_report, needs_framing, observation_excerpt)
 from .routing import STRATEGY_REVIEW, executor_assignment, provider_model, secondary_config
 from .selection import compare_estimates, improvement_progress, investment_context
@@ -45,7 +47,7 @@ from .usage import MeteredSession
 
 ACTIVE = {"queued", "running", "pausing", "cancelling"}
 READ_TOOLS = ("tree_read", "hypothesis_evidence", "experiment_plans")
-EXECUTOR_TOOLS = (*READ_TOOLS, "experiment_plan")
+EXECUTOR_TOOLS = (*READ_TOOLS, "experiment_plan", "compute_slot")
 COORDINATOR = (*READ_TOOLS, "hypothesis_propose", "hypothesis_compare", "hypothesis_run",
                "hypothesis_reproduce", "hypothesis_summarize", "hypothesis_branch", "delegate", "attempt_wait",
                "review_attempt", "strategy_update", "directions_update", "consult_user", "finish_research")
@@ -69,9 +71,19 @@ class RunEngine:
         self.readers = {}
         self.pending = {}
         self.evaluation_claims = {}
+        self.compute_pools = {}
         self.changed = asyncio.Event()
         self.dialogue = interaction.Dialogue(self.store, self.wake)
         self.opener = opener
+
+    def compute_pool(self, run):
+        key = run["id"]
+        if key not in self.compute_pools:
+            self.compute_pools[key] = ComputePool(run.get("compute_slots"))
+        return self.compute_pools[key]
+
+    def compute_state(self, run):
+        return {"compute": self.compute_pool(run).state()} if run.get("compute_slots") else {}
 
     def wake(self):
         self.changed.set()
@@ -144,7 +156,8 @@ class RunEngine:
                 "strategy": strategy, "wiki": pages,
                 "stagnation": [notice for notice in stagnation_candidates(tree) if notice["branch_id"] in ids],
                 "exploration": exploration_counts(tree) | {"overview": study_overview(tree, strategy=strategy)},
-                "approvals": [item for item in self.store.list("approval", run_id) if item["status"] == "pending"]}
+                "approvals": [item for item in self.store.list("approval", run_id) if item["status"] == "pending"],
+                **self.compute_state(run)}
 
     def agent_view(self, run_id, hypothesis_id=None, *, view="overview", detail=False, offset=0):
         """Read a focused projection without changing the live conversation's delta cursor."""
@@ -158,7 +171,7 @@ class RunEngine:
             return directions.history(run, offset)
         tree = HypothesisTree(self.store, run)
         if view == "live":
-            return briefs.live(tree)
+            return briefs.live(tree) | self.compute_state(run)
         if view == "wiki":
             data = wiki(tree, Strategy(tree).view(all_related=True), hypothesis_id, history=detail)
             if hypothesis_id:
@@ -168,7 +181,7 @@ class RunEngine:
             return {"wiki": data}
         if view == "decision":
             return {"run": present(run, "id", "goal", "language", "user_request", "completion_condition",
-                                   "max_attempts", "checkpoint", "evaluation", "evaluation_contract_id", "secondary")
+                                   "max_attempts", "compute_slots", "checkpoint", "evaluation", "evaluation_contract_id", "secondary")
                            | {"interaction": interaction.state(run)}
                            | directions.current(run),
                     "baseline": run.get("baseline_observation"), "strategy": decision_context(tree, full=True),
@@ -188,9 +201,10 @@ class RunEngine:
 
     def start(self, provider, conversation, command_id, goal, model, evaluation, permissions=None, *,
               user_request=None, completion_condition=None, max_attempts=None, secondary=None, interaction_config=None,
-              language=DEFAULT_LANGUAGE, evaluation_runner=DEFAULT_RUNNER):
+              language=DEFAULT_LANGUAGE, evaluation_runner=DEFAULT_RUNNER, compute_slots=None):
         validate_language(language)
         validate_runner(evaluation_runner)
+        validate_slots(compute_slots)
         config = interaction.settings(**(interaction_config or {"mode": "auto"}))
         secondary = secondary_config(provider, secondary)
         if not goal.strip():
@@ -213,6 +227,7 @@ class RunEngine:
                     or existing.get("initial_interaction", interaction.settings("auto")) != config
                     or existing.get("secondary") != secondary
                     or existing.get("max_attempts") != max_attempts
+                    or existing.get("compute_slots") != compute_slots
                     or existing.get("completion_condition") != completion_condition):
                 raise ValueError("That command ID was already used for a different study.")
             return existing
@@ -232,6 +247,8 @@ class RunEngine:
                "initial_interaction": config, "interaction": interaction.begin(config)}
         if max_attempts is not None:
             run["max_attempts"] = max_attempts
+        if compute_slots is not None:
+            run["compute_slots"] = compute_slots
         if secondary:
             run["secondary"] = secondary
         self.store.create(run, provider, conversation, command_id)
@@ -249,11 +266,15 @@ class RunEngine:
 
     def enqueue(self, run, tree, goal, parent, artifact, reason, based_on, *, purpose=None, title=None,
                 decision_id=None, deliverable=None, request_id=None, decision_version=None, direction_id=None,
-                alternative=None, reconsider_when=None, citations=None, **details):
+                alternative=None, reconsider_when=None, citations=None, workload=None, **details):
         if not goal.strip() or not (decision_id or (reason or "").strip()):
             raise ValueError("Provide the experiment goal and why it is useful.")
         if title is not None and not isinstance(title, str):
             raise ValueError("Use text for the trial title.")
+        if workload is not None:
+            if workload not in ("compute", "light"):
+                raise ValueError("Choose compute or light for workload.")
+            details["workload"] = workload
         run_id = run["id"]
         if run.get("secondary") and (purpose or "").strip().casefold() == STRATEGY_REVIEW:
             if details.get("hypothesis_id") or deliverable == "candidate":
@@ -845,7 +866,8 @@ class RunEngine:
     async def ensure_baseline(self, run):
         if (run["evaluation"] and "baseline_observation" not in run
                 and interaction.state(run)["mode"] != "plan"):
-            observation = await self.measure(run, run["baseline"], "baseline")
+            async with self.compute_pool(run).evaluation("baseline"):
+                observation = await self.measure(run, run["baseline"], "baseline")
             observation.setdefault("id", f"obs-{run['id']}-baseline")
             observation.setdefault("contract_id", run["evaluation_contract_id"])
             self.put("run", self.lookup("run", run["id"]) | {"baseline_observation": observation},
@@ -1000,6 +1022,7 @@ class RunEngine:
             self.put("run", self.lookup("run", run_id) | {"status": "failed", "error": str(exc)}, "run.failed")
         finally:
             await self.cancel_workers(run_id)
+            self.compute_pools.pop(run_id, None)
             self.tasks.pop(run_id, None)
 
     @asynccontextmanager
@@ -1019,6 +1042,19 @@ class RunEngine:
             yield session, result
 
     async def execute(self, attempt):
+        key, run_id = attempt["id"], attempt["run_id"]
+        pool = self.compute_pool(self.lookup("run", run_id))
+        try:
+            if attempt.get("verification", {}).get("kind") != "reproduction" and attempt.get("workload") != "light":
+                await pool.acquire(key)
+            if self.lookup("run", run_id)["status"] != "running":
+                return
+            await self._execute(attempt, pool)
+        finally:
+            pool.release(key)
+            self.workers.pop(key, None)
+
+    async def _execute(self, attempt, pool):
         key, run_id = attempt["id"], attempt["run_id"]
         result = attempt.copy()
         result.pop("dispatch_pending", None)
@@ -1061,6 +1097,7 @@ class RunEngine:
                 except Exception as exc:
                     result.update(execution_status="failed", failure={"stage": stage, "error": str(exc)}, error=str(exc))
                 finally:
+                    pool.release(key)
                     result["executor_seconds"] = monotonic() - started
                 stage = "snapshot"
                 await self.save_candidate(result, workspace)
@@ -1099,7 +1136,6 @@ class RunEngine:
                 if result["status"] == "completed":
                     self.record_stagnation(self.lookup("run", run_id))
             finally:
-                self.workers.pop(key, None)
                 if workspace is not None:
                     if stage == "workspace" or self.lookup("attempt", key).get("artifact"):
                         await self.workspaces.release(workspace)
@@ -1171,6 +1207,12 @@ class RunEngine:
         self.record_attempt(attempt)
 
     async def evaluate_attempt(self, run, attempt, *, reused=None):
+        if reused:
+            return await self._evaluate_attempt(run, attempt, reused=reused)
+        async with self.compute_pool(run).evaluation(attempt["id"]):
+            return await self._evaluate_attempt(run, attempt)
+
+    async def _evaluate_attempt(self, run, attempt, *, reused=None):
         started = monotonic()
         verification = attempt.get("verification") or {}
         key = attempt["id"]
@@ -1285,13 +1327,20 @@ class RunEngine:
         system = COORDINATOR_PROMPT if coordinator else EXECUTOR_PROMPT
         if coordinator and run.get("secondary"):
             system += HYBRID_PROMPT
+        if slots := run.get("compute_slots"):
+            if coordinator:
+                system += COMPUTE_COORDINATION.format(slots=slots)
+            else:
+                initial = "without" if assignment.get("workload") == "light" else "with"
+                system += COMPUTE_EXECUTION.format(slots=slots, initial=initial)
         system += (f" Write all user-facing text in natural {LANGUAGES[study_language(run)]} unless the user "
                    "requests otherwise. This includes plans, consultations, titles, wiki pages and reports. "
                    "Preserve code, schema keys, enum values, commands and verbatim quotations.")
         # Resume may use a snapshot containing an older copy of Eevee itself.
         mcp = (sys.executable, "-I", "-m", "eevee.run_bridge", "agent" if coordinator else "reader",
                str(self.socket), token)
-        permissions = session_permissions(run["provider"], provider, run.get("permissions") or {})
+        permissions = session_permissions(run["provider"], provider, run.get("permissions") or {},
+                                          secondary_mode=(run.get("secondary") or {}).get("permission_mode"))
         model = assignment.get("requested_model") or provider_model(run, provider)
         if not model and not coordinator and provider == run["provider"]:
             # Starting a fresh Executor can otherwise pick up a different CLI default mid-study.
@@ -1395,16 +1444,22 @@ class RunEngine:
         return {"status": action}
 
     async def cancel_workers(self, run_id):
+        preserve_queue = self.lookup("run", run_id)["status"] in ("pausing", "paused", "interrupted", "failed")
         for item in self.store.list("attempt", run_id):
             key = item["id"]
             if task := self.workers.get(key):
                 if not task.cancelling():
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-                if self.workers.pop(key, None) is not None:
-                    self.put("attempt", self.lookup("attempt", key) | {"status": "interrupted"}, "attempt.interrupted")
+                self.workers.pop(key, None)
+            # Keep unsent work queued across a pause. Only a cancellation retires it.
+            if not preserve_queue and item["status"] == "queued":
+                current = self.lookup("attempt", key)
+                if current["status"] == "queued":
+                    self.put("attempt", current | {"status": "interrupted", "dispatch_pending": False},
+                             "attempt.interrupted")
 
-    async def control(self, run_id, action, *, permissions=None, model=None):
+    async def control(self, run_id, action, *, permissions=None, model=None, compute_slots=None, secondary_mode=None):
         run = self.lookup("run", run_id)
         if action == "resume":
             if self.store.get("final", run_id):
@@ -1413,6 +1468,11 @@ class RunEngine:
                 raise ValueError("The study cannot be resumed in its current state.")
             if permissions:
                 run["permissions"] = permissions
+            if compute_slots is not None:
+                run["compute_slots"] = validate_slots(compute_slots)
+                self.compute_pools.pop(run_id, None)
+            if secondary_mode is not None and run.get("secondary"):
+                run["secondary"] = secondary_config(run["provider"], run["secondary"] | {"permission_mode": secondary_mode})
             if model and not run.get("secondary"):
                 run["model"] = model
             if run.get("conclusion") and not run.get("checkpoint"):

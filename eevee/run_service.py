@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from .research.engine import ACTIVE, RunEngine, explicit_condition
+from .research.compute import validate_slots
 from .research import interaction
 from .agents.permissions import interface_permissions, native_request
 from .evaluation.development import DEFAULT_RUNNER, stored_runner, validate_runner
@@ -57,15 +58,20 @@ class Service:
         secondary = secondary_config(body["provider"], body.get("secondary"))
         language = validate_language(body.get("language", DEFAULT_LANGUAGE))
         evaluation_runner = validate_runner(body.get("evaluation_runner", DEFAULT_RUNNER))
+        slots = validate_slots(body.get("compute_slots"))
         key = token_urlsafe(32)
         self.channels[key] = {"provider": body["provider"], "model": body.get("model"),
                               "language": language, "max_attempts": body.get("max_attempts"),
                               "evaluation_runner": evaluation_runner,
                               "web_search": body.get("web_search"), "refs": {}}
         result = {"channel": key, "language": language, "evaluation_runner": evaluation_runner}
+        if slots is not None:
+            self.channels[key]["compute_slots"] = result["compute_slots"] = slots
         if secondary:
             self.channels[key]["secondary"] = secondary
             result["secondary"] = secondary
+            if secondary["provider"] == "claude":
+                result["secondary_permission_mode"] = secondary.get("permission_mode", "follow_reviewer")
         return JSONResponse(result)
 
     async def bind(self, request):
@@ -117,6 +123,7 @@ class Service:
                                     user_request=native_request(channel["provider"], binding),
                                     language=channel["language"],
                                     evaluation_runner=channel["evaluation_runner"],
+                                    compute_slots=channel.get("compute_slots"),
                                     secondary=channel.get("secondary"),
                                     interaction_config=interaction.requested(body),
                                     max_attempts=channel.get("max_attempts"),
@@ -156,6 +163,8 @@ class Service:
                 permissions = interface_permissions(channel["provider"], self.contexts[body["context_ref"]],
                                                     self.engine.project)
             return JSONResponse(await self.engine.control(run_id, body["action"], permissions=permissions,
+                                                          compute_slots=channel.get("compute_slots"),
+                                                          secondary_mode=channel.get("secondary", {}).get("permission_mode"),
                                                           model=channel.get("model")))
         if action == "diff":
             attempt = self.engine.lookup("attempt", body["attempt_id"])
@@ -217,6 +226,18 @@ class Service:
             return JSONResponse(state)
         if action == "evidence":
             return self.evidence(run_id, body, brief=not body.get("detail"))
+        if action == "compute_slot" and reader:
+            pool = self.engine.compute_pool(self.engine.running_study(run_id))
+            operation = body.get("action")
+            if operation == "acquire":
+                await pool.acquire(own_id, timeout=12)
+            elif operation == "release":
+                pool.release(own_id)
+            elif operation != "status":
+                raise ValueError("Choose acquire, release or status.")
+            state = pool.state()
+            return JSONResponse({"granted": pool.slots is None or own_id in state["holding"],
+                                 "queued": own_id in state["waiting"], **state})
         if action == "experiment_plans":
             return JSONResponse(self.engine.experiment_plans(
                 run_id, body.get("attempt_id") or own_id, include_history=body.get("include_history", False),
@@ -245,7 +266,7 @@ class Service:
             return JSONResponse(present(attempt, "id", "status", "hypothesis_id", "direction_id", "parent", "based_on",
                                         "provider", "model", "requested_model", "routing_reason",
                                         "decision_id", "decision_version", "strategy_version", "request_id", "title",
-                                        "deliverable") | {"more": "hypothesis_evidence(attempt_id=...) for full assignment"})
+                                        "deliverable", "workload") | {"more": "hypothesis_evidence(attempt_id=...) for full assignment"})
 
         assignment = {key: body.get(key) for key in ("decision_id", "request_id", "decision_version", "direction_id",
                                                        "alternative", "reconsider_when", "citations")}
@@ -263,6 +284,7 @@ class Service:
             return JSONResponse(comparison)
         if action == "hypothesis_run":
             return receipt(self.engine.run_hypothesis(run_id, body["hypothesis_id"], body.get("reason"),
+                                                           workload=body.get("workload"),
                                                            deliverable=body.get("deliverable"), **assignment,
                                                            goal=body.get("goal"), from_attempt_id=body.get("from_attempt_id"),
                                                            based_on=body.get("based_on"), compared_with=body.get("compared_with"),
@@ -283,6 +305,7 @@ class Service:
         if action == "delegate":
             return receipt(self.engine.delegate(run_id, body["goal"], body.get("parent"), body.get("reason"),
                                                      body.get("based_on"), purpose=body.get("purpose"), title=body.get("title"),
+                                                     workload=body.get("workload"),
                                                      deliverable=body.get("deliverable"), **assignment))
         if action == "wait":
             key = body["attempt_id"]

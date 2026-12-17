@@ -87,7 +87,26 @@ class LanguageTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(title, message)
             self.assertIn(request["detail"]["command"], message)
             self.assertIn(confirm, schema.model_fields["confirm"].description)
+            form = schema.model_json_schema()
+            self.assertEqual(set(form), {"type", "properties", "required"})
+            self.assertEqual(form["required"], ["confirm"])
+            self.assertIn("title", form["properties"]["confirm"])
             self.assertFalse(schema(confirm=True).remember)
+            self.assertTrue(all(c.kwargs["operation"] == "status" for c in call.await_args_list))
+
+    async def test_question_and_one_time_confirmation_fit_codex_form_schema(self):
+        for questions, required in [([], ["confirm"]), (["Which?", "Why?"], ["answer_1", "answer_2"])]:
+            request = {"id": "q", "client": "Claude Code", "role": "executor", "operation": "AskUserQuestion",
+                       "detail": {}, "questions": questions}
+            call = AsyncMock(return_value={"approvals": [request], "run": {"language": "ja"}})
+            review = operator_server(SimpleNamespace(call=call))._tool_manager.get_tool("research_review").fn
+            ctx = SimpleNamespace(elicit=AsyncMock(side_effect=ValueError("unsupported form")))
+            pending = await review("ref", "q", ctx)
+            self.assertEqual(pending["status"], "pending")
+            self.assertIn("ValueError", pending["message"])
+            form = ctx.elicit.call_args.args[1].model_json_schema()
+            self.assertEqual(set(form), {"type", "properties", "required"})
+            self.assertEqual(form["required"], required)
             self.assertTrue(all(c.kwargs["operation"] == "status" for c in call.await_args_list))
 
     def test_native_hook_follows_study_language(self):

@@ -1,5 +1,7 @@
 """Choose a native Executor once, when the assignment enters the study log."""
 
+from ..agents.permissions import SECONDARY_CLAUDE_MODES
+
 DEFAULT_SECONDARY_RATIO = 0.2
 STRATEGY_REVIEW = "strategy_review"
 
@@ -16,7 +18,12 @@ def secondary_config(primary, config):
     model = config.get("model")
     if model is not None and (not isinstance(model, str) or not model.strip()):
         raise ValueError("Provide a nonempty --secondary-model or omit it.")
-    return {"provider": config["provider"], "ratio": ratio, "model": model}
+    secondary = {"provider": config["provider"], "ratio": ratio, "model": model}
+    if (mode := config.get("permission_mode")) is not None:
+        if config["provider"] != "claude" or mode not in SECONDARY_CLAUDE_MODES:
+            raise ValueError("Choose a supported permission mode for secondary Claude Code.")
+        secondary["permission_mode"] = mode
+    return secondary
 
 
 def provider_model(run, provider):

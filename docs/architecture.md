@@ -60,6 +60,12 @@ sequenceDiagram
 - 担当と割り当て理由は委任のトランザクションで保存する。未送信の依頼も集計し、同一の `request_id` による再送や再開で再抽選しない。実行時は担当に対応するネイティブセッションを開き、モデルや承認の適用先を分ける。固定成果物の再採点にはExecutorを割り当てない。
 - `delegate(purpose="strategy_review")` では、サブのExecutorが調査報告を返す。相談は通常の委任1件で、追加の常駐セッションは作らない。提案は観測の版に結び付け、Coordinatorが `review_attempt` と `strategy_update.decisions[].proposals` で判断を残す。ビューアーはその履歴から提案ごとの最新の判断を表示する。
 
+## 承認と計算資源
+
+- [permissions.py](../eevee/agents/permissions.py) はCodexの審査先と研究の `secondary.permission_mode` から、サブのClaude Codeに渡す権限モードを選ぶ。個々の審査はClaude自身が行う。[run_bridge.py](../eevee/run_bridge.py) はMCPのフォームを送る前にPydanticが生成するトップレベルの `title` を除き、入力欄のタイトルと必須項目を保持する。フォームへの未回答を拒否や許可に変換しない。
+- [compute.py](../eevee/research/compute.py) は研究ごとに先着順で `run.compute_slots` 枠を割り当てる。通常の委任は取得まで `queued` のまま待ち、`workload=light` で開始したExecutorは必要なときに `compute_slot` で取得する。対象はMCPセッションに紐付いた試行に固定する。再取得は順番を維持し、セッション終了や例外時は自動で解放する。
+- 基準測定、開発評価、追試は同じ枠を使う。採点済みの結果を再利用する場合は枠を消費しない。待ち時間は採点時間に含めない。台帳には割り当て条件と未送信の試行を保存する。実行中の枠はサービスのメモリで管理し、`research_status` と `tree_read(view="live")` で取得できる。
+
 ## 試行の保存と作業領域
 
 - [artifacts.py](../eevee/evaluation/artifacts.py) はファイルの内容をSHA-256で識別し、パスと権限を含むマニフェストを保存する。評価、再開、差分表示の基準はこのID。変更のないデータは再書き込みを省き、保存済みオブジェクトの整合性を確認する。[copies.py](../eevee/evaluation/copies.py) はmacOSの `clonefile`、Linuxの `FICLONE`、通常の独立コピーを使い分ける。作業ファイルと保存物のハードリンクは作らない。
@@ -86,6 +92,7 @@ sequenceDiagram
 - [evidence.py](../eevee/research/evidence.py) は観測、レビュー、計画、ページを版つきで参照し、現行版との差分を求める。観測とレビューは訂正時に旧本文を保存する。ある判断が確認した版は他の判断に波及しない。
 - [strategy.py](../eevee/research/strategy.py) は投資、未検討案、共通前提や見直しの契機を提示する。Coordinatorが委任を選ぶと、判断の本文を `strategy_change.decisions` に、試行をその版への参照とともに同一トランザクションで保存する。複数の委任で同じ `decision_id` と `decision_version` を使える。同じ送信を再試行する際は `request_id` を再利用する。
 - [engine.py](../eevee/research/engine.py) が未送信を保存し、Executorの起動前に実行中を記録する。サービスの中断後は明示的な再開時に未送信分の指示や引用を再確認する。実行の有無を判別できない仕事は `unknown` として残す。
+- [prompts.py](../eevee/research/prompts.py) はExecutorの応答全文を残しつつ、JSON単体または説明文に続くコードブロックから報告を読み取る。複数のブロックに提出区分がある場合は最後の明示的な提出を採用する。通常の実験では依頼時の `deliverable` より `submitted` を優先し、`candidate` のみを開発評価に回す。`report` の知見や次の提案も試行IDに紐付け、Coordinatorが次の仮説を選ぶ際に参照できる。
 - [plans.py](../eevee/research/plans.py) は進行中の仕事と過去の類似試行を検索する。CoordinatorとExecutorは `experiment_plans` で読める。ExecutorのMCPから記録できるのは、セッションに紐付いた実行中の試行に対する `experiment_plan` のみ。ネイティブのツールは従来どおり使う。計画と方針の更新は [store.py](../eevee/research/store.py) のトランザクションで版を確認して追記する。類似度による自動却下はしない。
 - [開発評価](../eevee/evaluation/development.py)は研究サービスが保存済みの候補のコピーで実行する。CLI が選んだ実行方式をチャネルから研究の `evaluation.runner` に保存し、追試や再開でも維持する。新規研究の既定は `local`。旧台帳で実行方式がない場合は `codex-sandbox` を使う。[保持評価](../eevee/evaluation/holdout.py)は開発評価の設定にかかわらず予測プロセスを隔離する。
 - 開発採点の時間制限は新規研究では指定がなければ `null` として保存する。旧台帳でキー自体がない場合は当時の300秒として評価契約を照合する。

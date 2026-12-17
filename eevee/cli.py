@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 
 from .agents.cli import AUTH_OVERRIDES, cli, stdio_mcp_arguments
+from .agents.permissions import SECONDARY_CLAUDE_MODES
 from .evaluation.development import DEFAULT_RUNNER, RUNNERS, SANDBOX_RUNNER
 from .language import DEFAULT_LANGUAGE, add_language_option
 from .research.routing import DEFAULT_SECONDARY_RATIO, secondary_config
@@ -81,9 +82,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--secondary", choices=("codex", "claude"),
                         help="second provider for Executors and strategy reviews in new studies")
     parser.add_argument("--secondary-model", help="model for the second provider (default: its native model)")
+    parser.add_argument("--secondary-permission-mode", choices=SECONDARY_CLAUDE_MODES,
+                        help="Claude secondary permission mode (default: follow Codex's reviewer)")
     parser.add_argument("--secondary-ratio", type=float, metavar="FRACTION",
                         help=f"target share of Executor assignments (default {DEFAULT_SECONDARY_RATIO}, 0 for reviews only)")
     parser.add_argument("--max-attempts", type=int, help="maximum Executor dispatches for a new study (default unlimited)")
+    parser.add_argument("--compute-slots", type=int, metavar="N",
+                        help="concurrent compute-intensive jobs and evaluations per study (default unlimited)")
     parser.add_argument("--evaluation-runner", choices=RUNNERS,
                         help="development evaluation for new studies: local (default, trusted projects only) "
                              "or codex-sandbox (offline, requires Codex CLI)")
@@ -92,6 +97,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("prompt", nargs="?")
     split = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:split])
+    if args.secondary_permission_mode and args.secondary != "claude":
+        parser.error("--secondary-permission-mode requires --secondary claude")
+    if args.compute_slots is not None and (args.compute_slots < 1 or args.finalize):
+        parser.error("--compute-slots requires a positive integer for research")
     if not args.secondary and (args.secondary_model is not None or args.secondary_ratio is not None):
         parser.error("--secondary-model and --secondary-ratio require --secondary")
     if args.max_attempts is not None and (args.max_attempts < 1 or args.finalize):
@@ -119,8 +128,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         settings = {"provider": provider, "model": args.model, "language": args.language,
                     "evaluation_runner": args.evaluation_runner or DEFAULT_RUNNER}
+        if args.compute_slots is not None:
+            settings["compute_slots"] = args.compute_slots
         if args.secondary:
             secondary = {"provider": args.secondary, "model": args.secondary_model}
+            if args.secondary_permission_mode:
+                secondary["permission_mode"] = args.secondary_permission_mode
             if args.secondary_ratio is not None:
                 secondary["ratio"] = args.secondary_ratio
             settings["secondary"] = secondary_config(provider, secondary)
@@ -138,14 +151,19 @@ def main(argv: list[str] | None = None) -> int:
             response = client.post("/v1/channels", json=settings)
             response.raise_for_status()
         data = response.json()
+        if args.compute_slots and data.get("compute_slots") != args.compute_slots:
+            parser.error("This service did not enable compute scheduling. Pause active work and restart the service.")
         if "evaluation_runner" not in data and settings["evaluation_runner"] != SANDBOX_RUNNER:
             print("This project's older Eevee service still runs development evaluations in the offline Codex "
                   "sandbox. Restart it after active work finishes to enable local evaluation.", file=sys.stderr)
         elif data.get("evaluation_runner", SANDBOX_RUNNER) != settings["evaluation_runner"]:
             parser.error("The project's Eevee service did not select the requested development evaluation runner.")
         if args.secondary and data.get("secondary") != settings["secondary"]:
-            parser.error("This project's running Eevee service does not support hybrid studies. "
+            parser.error("This project's running Eevee service did not accept the hybrid settings. "
                          "Restart the service after active work finishes, then try again.")
+        if args.secondary == "claude" and "secondary_permission_mode" not in data:
+            print("The running service still uses manual review for secondary Claude sessions. "
+                  "Pause active work and restart the service to enable automatic review.", file=sys.stderr)
         # Existing studies must stay accessible while an older, Japanese-only service is busy.
         language = data.get("language", "ja")
         if language != args.language:

@@ -6,16 +6,26 @@ from pathlib import Path
 
 
 CLAUDE_MODES = {"default", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "plan"}
+SECONDARY_CLAUDE_MODES = ("auto", "default", "acceptEdits")
 CODEX_SANDBOXES = {"read-only", "workspace-write", "danger-full-access"}
 CODEX_REVIEWERS = {"user", "auto_review", "guardian_subagent"}
 
 
-def session_permissions(primary, provider, permissions):
+def session_permissions(primary, provider, permissions, *, secondary_mode=None):
     """Keep native approval scopes separate. Do not translate bypass modes or writable roots."""
     if primary == provider:
         return ({"sandbox": "workspace-write"} if provider == "codex" else {}) | permissions
     if provider == "claude":
-        return {"mode": "plan" if permissions.get("sandbox") == "read-only" else "default"}
+        if permissions.get("sandbox") == "read-only":
+            return {"mode": "plan"}
+        if secondary_mode is not None:
+            if secondary_mode not in SECONDARY_CLAUDE_MODES:
+                raise ValueError("Invalid secondary Claude permission mode.")
+            return {"mode": secondary_mode}
+        # Let Claude's own classifier review operations. Never turn a Codex grant
+        # into an allow rule in a different provider or workspace.
+        auto = permissions.get("reviewer") in ("auto_review", "guardian_subagent")
+        return {"mode": "auto" if auto else "default"}
     return {"sandbox": "read-only" if permissions.get("mode") == "plan" else "workspace-write",
             "approval": "on-request", "reviewer": "auto_review"}
 

@@ -1,17 +1,51 @@
 import asyncio
+import json
 import tempfile
 import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from eevee.agents.session import NativeResult
 
 from eevee.research.engine import RunEngine
-from eevee.research.prompts import coordinator_prompt
+from eevee.research.prompts import coordinator_prompt, executor_report
 from eevee.research.stagnation import candidates
 from eevee.research.tree import HypothesisTree
+
+
+class ExecutorReportTests(unittest.TestCase):
+    def test_plain_and_fenced_reports_without_a_submission(self):
+        body = '{"screening_results":"A 2.5, B 2.1."}'
+        for text in (body, f"```\n{body}\n```", f"```json\n{body}\n```"):
+            with self.subTest(text=text):
+                self.assertEqual(executor_report(text), json.loads(body))
+
+    def test_uses_one_explicit_submission_without_borrowing_from_examples_or_logs(self):
+        text = """Example:
+```json
+{"submitted":"candidate","proposals":["example"]}
+```
+調査結果
+```JSON
+{"submitted":"report","outcome":"改善なし"}
+```
+Logs:
+```json
+{"outcome":"measured","score":8}
+```
+```python
+{"submitted":"candidate"}
+```"""
+        self.assertEqual(executor_report(text.replace("\n", "\r\n")),
+                         {"submitted": "report", "outcome": "改善なし"})
+
+    def test_does_not_interpret_inline_examples_or_invalid_blocks_as_submissions(self):
+        for text in ('Example: `{"submitted":"candidate"}`', '```json\n{"submitted":"report"\n```',
+                     '```json\n[{"submitted":"report"}]\n```', 'Log:\n```json\n{"score":7}\n```'):
+            with self.subTest(text=text):
+                self.assertEqual(executor_report(text), {})
 
 
 class RunOverlapTests(unittest.IsolatedAsyncioTestCase):
@@ -82,6 +116,47 @@ class RunOverlapTests(unittest.IsolatedAsyncioTestCase):
             prompt = coordinator_prompt(run, [trial], tree=HypothesisTree(engine.store, run), deciding=True)
             for field in ("best_at_dispatch", "executor_seconds", "evaluation_seconds", "The proxy favored B."):
                 self.assertIn(field, prompt)
+
+    async def test_executor_prose_followed_by_json_controls_evaluation_and_next_decision(self):
+        with tempfile.TemporaryDirectory() as directory, patch("eevee.research.engine.cli", return_value="fake"):
+            engine, run, _ = self.fixture(directory, reuse=False)
+            self.addAsyncCleanup(engine.close)
+            report = {"submitted": "report", "outcome": "6種類とも分割間のばらつきの範囲内",
+                      "limitations": "単独の効果のみ", "next_check": "組み合わせを検証する",
+                      "sources": ["分割別の正解数"], "proposals": ["交互作用を調べる", "別のモデルで再検証する"]}
+            candidate = {"submitted": "candidate", "outcome": "誤りが減った", "proposals": ["反転した例を調べる"]}
+            replies = [f"**結果**をまとめます。\n\n```json\n{json.dumps(s, ensure_ascii=False, indent=2)}\n```"
+                       for s in (report, candidate)]
+            responses = iter(replies)
+
+            @asynccontextmanager
+            async def opener(options, _events):
+                async def execute(_prompt):
+                    (Path(options.cwd) / "result.txt").write_text("changed")
+                    return NativeResult(text=next(responses))
+                yield SimpleNamespace(id=Path(options.cwd).name, run=execute)
+
+            engine.opener = opener
+            engine.measure = AsyncMock(return_value={"id": "obs", "contract_id": "dev",
+                                                     "outcome": "measured", "score": 3})
+            trials = []
+            for sections, reply, requested in zip((report, candidate), replies, ("candidate", "auto")):
+                order = engine.delegate("study", "Test the change", reason="Check the effect", deliverable=requested)
+                trial, = await self.wait(engine, order)
+                self.assertEqual(trial["report"], reply)
+                self.assertEqual(trial["report_sections"], sections)
+                self.assertEqual(trial["delivered"], sections["submitted"])
+                trials.append(trial)
+            investigation, submission = trials
+            self.assertNotIn("observation", investigation)
+            self.assertEqual(submission["observation"]["score"], 3)
+            engine.measure.assert_awaited_once()
+            prompt = coordinator_prompt(run, trials, tree=HypothesisTree(engine.store, run), deciding=True)
+            for field in ("outcome", "limitations", "next_check"):
+                self.assertIn(report[field], prompt)
+            options = engine.compare_hypotheses("study")["options"]["items"]
+            self.assertCountEqual([(p["attempt_id"], p["proposal"]) for p in options if p["kind"] == "proposal"],
+                                  [(t["id"], p) for t in trials for p in t["report_sections"]["proposals"]])
 
     async def test_diagnostic_uses_report_and_screened_candidate_gets_independent_evaluation(self):
         with tempfile.TemporaryDirectory() as directory, patch("eevee.research.engine.cli", return_value="fake"):
