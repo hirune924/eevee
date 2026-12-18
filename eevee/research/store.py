@@ -122,13 +122,22 @@ class RunStore:
         self.append("direction_review", review | {"id": f"{run['id']}:{review['through']}", "run_id": run["id"]},
                     "user.directions_reviewed")
 
-    def save_dialogue(self, run, event, review):
+    def save_dialogue(self, run, event, review, delivery=None):
         with self.writing():
             self._put("run", run)
             if review:
                 self._put("consultation", review)
+            if delivery:
+                self._put("executor_delivery", delivery)
             self.event(run["id"], event, {"mode": run["interaction"]["mode"],
                                          "review_id": review["id"] if review else None})
+
+    def save_delivery(self, row, attempt_id, status):
+        with self.writing():
+            row["targets"][attempt_id] = status
+            self._put("executor_delivery", row)
+            self.event(row["run_id"], "executor.direction_" + status,
+                       {"attempt_id": attempt_id, "revision": row["revision"], "status": status})
 
     def attempts_with_artifact(self, run_id, artifact, contract_id):
         rows = self.db.execute("""
@@ -191,6 +200,10 @@ class RunStore:
         return [{"seq": seq, "type": kind, "data": json.loads(body)} for seq, kind, body in rows]
 
     def recover(self):
+        for row in self.list("executor_delivery"):
+            for attempt_id, status in row["targets"].items():
+                if status == "pending":
+                    self.save_delivery(row, attempt_id, "unknown")
         for run in self.list("run"):
             if run["status"] in {"queued", "running", "pausing", "cancelling"}:
                 self.put("run", run | {"status": "interrupted"}, "run.interrupted")

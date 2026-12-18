@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import sys
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
@@ -23,7 +23,7 @@ from ..evaluation.development import (DEFAULT_RUNNER, evaluate_project, evaluati
                                       stored_runner, validate_runner)
 from ..evaluation.sandbox import SandboxError
 from .context import DecisionFeed, compact_attempt, compact_knowledge, compact_node, evidence_digest, present, study_overview
-from . import briefs, directions, evidence as sources, interaction
+from . import briefs, directions, evidence as sources, executor_feed, interaction
 from .compaction import Compaction
 from .compute import ComputePool, validate_slots
 from .wiki import wiki
@@ -31,7 +31,7 @@ from .history import TrialHistory
 from .overlap import evaluation_key, exploration_counts, overlap_hints, previous_evaluation
 from .plans import ExperimentPlan, board, in_flight
 from .prompts import (COMPUTE_COORDINATION, COMPUTE_EXECUTION, COORDINATOR_PROMPT, EXECUTOR_PROMPT, HYBRID_PROMPT,
-                      PROMPT_VERSION, completion_covers, coordinator_prompt,
+                      DISPATCH_BUDGET, PROMPT_VERSION, completion_covers, coordinator_prompt,
                       executor_prompt, executor_report, needs_framing, observation_excerpt)
 from .routing import STRATEGY_REVIEW, executor_assignment, provider_model, secondary_config
 from .selection import compare_estimates, improvement_progress, investment_context
@@ -47,7 +47,7 @@ from .usage import MeteredSession
 
 ACTIVE = {"queued", "running", "pausing", "cancelling"}
 READ_TOOLS = ("tree_read", "hypothesis_evidence", "experiment_plans")
-EXECUTOR_TOOLS = (*READ_TOOLS, "experiment_plan", "compute_slot")
+EXECUTOR_TOOLS = (*READ_TOOLS, "experiment_plan", "compute_slot", "directions_ack")
 COORDINATOR = (*READ_TOOLS, "hypothesis_propose", "hypothesis_compare", "hypothesis_run",
                "hypothesis_reproduce", "hypothesis_summarize", "hypothesis_branch", "delegate", "attempt_wait",
                "review_attempt", "strategy_update", "directions_update", "consult_user", "finish_research")
@@ -66,6 +66,8 @@ class RunEngine:
         self.tasks = {}
         self.workers = {}
         self.live = {}
+        self.feeds = {}
+        self.executor_feeds = {}
         self.waiting = {}
         self.agents = {}
         self.readers = {}
@@ -99,19 +101,43 @@ class RunEngine:
             self.store.event(run_id, event, data)
         self.wake()
 
-    async def steer(self, run, note, *, config=None, reply_to=None):
+    async def steer(self, run, note, *, config=None, reply_to=None, audience="all"):
         key = run["id"]
-        updated = self.dialogue.respond(run, note, config=config, reply_to=reply_to)
+        targets = executor_feed.recipients(run, audience, self.executor_feeds, self.store) if note else []
+        delivery = executor_feed.record(run, targets)
+        updated = self.dialogue.respond(run, note, config=config, reply_to=reply_to, audience=audience,
+                                        delivery=delivery)
         cfg = updated["interaction"]
         signal = f"User changed research mode to {cfg['mode']}. " if config else ""
-        signal += f"Interaction revision {cfg['revision']}. Check tree_read(view='live'). {note or ''}"
+        revision = len(updated["notes"]) if note else None
+        signal += f"Interaction revision {cfg['revision']}. Check tree_read(view='live')."
+        if note:
+            prefix = f"(audience: {audience}) " if audience != "all" else ""
+            signal += f"\n[{revision}] {prefix}{note}"
+        if delivery:
+            for feed in targets:
+                feed.outstanding.add(revision)
+            deliveries = asyncio.gather(*(executor_feed.deliver(
+                self.store, f, self.live[f.attempt_id], revision, note) for f in targets))
+            # Register the Coordinator receipt before yielding to the decision loop.
+            try:
+                result = await self.steer_coordinator(key, signal, revision)
+            finally:
+                await deliveries
+            saved = self.store.get("executor_delivery", delivery["id"])
+            return result | {"revision": revision, "executor_deliveries": saved["targets"]}
+        return await self.steer_coordinator(key, signal, revision)
+
+    async def steer_coordinator(self, key, signal, revision):
         # An idle native thread has no turn to steer. Wake the decision loop without cancelling its workers.
         if waiter := self.waiting.get(key):
             if not waiter.done():
                 waiter.set_result(None)
         elif session := self.live.get(key):
+            feed = self.feeds.get(key)
             try:
-                await asyncio.wait_for(session.steer(signal), 5)
+                with feed.delivery(revision) if feed else nullcontext():
+                    await asyncio.wait_for(session.steer(signal), 5)
             except (RuntimeError, TimeoutError):
                 pass
             else:
@@ -153,14 +179,17 @@ class RunEngine:
             attempts = [compact_attempt(item) for item in attempts]
             hypotheses = [compact_node(item) for item in hypotheses]
         return {"run": run, "attempts": attempts, "hypotheses": hypotheses, "root_id": tree.root_id,
+                "executor_deliveries": executor_feed.status(self.store, run_id, detail=detail),
                 "strategy": strategy, "wiki": pages,
                 "stagnation": [notice for notice in stagnation_candidates(tree) if notice["branch_id"] in ids],
                 "exploration": exploration_counts(tree) | {"overview": study_overview(tree, strategy=strategy)},
                 "approvals": [item for item in self.store.list("approval", run_id) if item["status"] == "pending"],
                 **self.compute_state(run)}
 
-    def agent_view(self, run_id, hypothesis_id=None, *, view="overview", detail=False, offset=0):
+    def agent_view(self, run_id, hypothesis_id=None, *, view="overview", detail=False, offset=0, revision=None):
         """Read a focused projection without changing the live conversation's delta cursor."""
+        if revision is not None and (view != "directions" or offset):
+            raise ValueError("Use revision only with view='directions' and without offset.")
         if offset and (view not in {"overview", "directions"} or detail):
             raise ValueError("Use offset for overview or direction pages, or omit it for a full read.")
         if view == "overview":
@@ -168,10 +197,11 @@ class RunEngine:
             return state if detail else briefs.overview(state, offset)
         run = self.lookup("run", run_id)
         if view == "directions":
-            return directions.history(run, offset)
+            return directions.history(run, offset, revision)
         tree = HypothesisTree(self.store, run)
         if view == "live":
-            return briefs.live(tree) | self.compute_state(run)
+            return briefs.live(tree) | self.compute_state(run) | {
+                "executor_deliveries": executor_feed.status(self.store, run_id)}
         if view == "wiki":
             data = wiki(tree, Strategy(tree).view(all_related=True), hypothesis_id, history=detail)
             if hypothesis_id:
@@ -191,10 +221,10 @@ class RunEngine:
                     "more": "tree_read(detail=true) for full history or hypothesis_evidence(attempt_id=...) for any trial."}
         raise ValueError("Choose overview, live, wiki, directions or decision.")
 
-    def directions_update(self, run_id, previous, through, retire, reason, restore=()):
+    def directions_update(self, run_id, previous, through, retire, reason, restore=(), policy=None):
         with self.store.writing():
             run = self.running_study(run_id)
-            review = directions.review(run, previous, through, retire, reason, restore)
+            review = directions.review(run, previous, through, retire, reason, restore, policy)
             self.store.save_directions(run, review)
         self.wake()
         return review
@@ -266,11 +296,15 @@ class RunEngine:
 
     def enqueue(self, run, tree, goal, parent, artifact, reason, based_on, *, purpose=None, title=None,
                 decision_id=None, deliverable=None, request_id=None, decision_version=None, direction_id=None,
-                alternative=None, reconsider_when=None, citations=None, workload=None, **details):
+                alternative=None, reconsider_when=None, citations=None, workload=None, independent=None, **details):
         if not goal.strip() or not (decision_id or (reason or "").strip()):
             raise ValueError("Provide the experiment goal and why it is useful.")
         if title is not None and not isinstance(title, str):
             raise ValueError("Use text for the trial title.")
+        if independent is not None:
+            if type(independent) is not bool:
+                raise ValueError("Use a boolean for independent framing.")
+            details["independent"] = independent
         if workload is not None:
             if workload not in ("compute", "light"):
                 raise ValueError("Choose compute or light for workload.")
@@ -406,8 +440,14 @@ class RunEngine:
 
             def comparison():
                 response = board(tree, attempt_id)
-                if context.get("independent"):
+                if context.get("independent") and previous_revision == 0:
                     response.update(strategy=decision_context(tree), study_overview=study_overview(tree, with_questions=True))
+                    source = self.attempt_detail(run_id, attempt_id)
+                    self.add_assignment_reason(source)
+                    deferred = present(source["context"], "decision", "direction", "research_field", "hypothesis",
+                                       "interpretations", "why_chosen", "best_at_dispatch", "investment", "stagnation")
+                    deferred["evidence"] = [executor_feed.prior_result(row) for row in context.get("evidence", [])]
+                    response["assignment_background"] = deferred
                 return response
 
             current = attempt.get("plan") or {}
@@ -595,26 +635,30 @@ class RunEngine:
                            if ((row.get("observation") or {}).get("comparisons") or {}).get("baseline", {}).get("effect")
                            == "worse"), None)
         sources = dict.fromkeys([*attempt["based_on"], attempt["parent"], *recent, regression])
-        evidence = [observation_excerpt(evidence_digest(tree.by_attempt[key])) for key in sources if key is not None]
+        evidence = []
+        for key in sources:
+            if key is None:
+                continue
+            prior = tree.by_attempt[key]
+            row = observation_excerpt(evidence_digest(prior))
+            if row.get("review") and (method := (prior.get("report_sections") or {}).get("method")):
+                row["actual_method"] = method
+            evidence.append(row)
         verification = attempt.get("verification", {})
         progress = improvement_progress(tree)
-        if discovery and not node_id:
-            # Let the investigator frame the problem before showing rankings, plans or recommended solutions.
-            return {"prompt_version": PROMPT_VERSION, "objective": run.get("user_request") or run["goal"],
-                    **directions.assignment(run), "purpose": purpose, "independent": True,
-                    "evaluation": run.get("evaluation"), "evaluation_contract_id": run.get("evaluation_contract_id"),
-                    "starting_artifact": attempt["base"], "deliverable": attempt.get("deliverable"),
-                    "counterexamples": [{"attempt_id": key, "doubt": tree.by_attempt[key]["review"]["doubt"]}
-                                        for key in attempt["based_on"] if tree.by_attempt[key].get("review")]}
+        independent = attempt.get("independent", discovery and not node_id)
         strategy = {}
-        if discovery or review:
+        if (discovery or review) and not independent:
             strategy = decision_context(tree)
             strategy["more"] = "Read tree_read(view='decision') for the full map, and view='wiki' for supporting pages."
         return {
             "prompt_version": PROMPT_VERSION, "objective": run.get("user_request") or run["goal"],
+            **({"independent": True, "counterexamples": [
+                {"attempt_id": row["attempt_id"], "doubt": row["review"]["doubt"]}
+                for row in evidence if (row.get("review") or {}).get("doubt")]} if independent else {}),
             "in_flight": in_flight(tree),
             **assignment, "deliverable": attempt.get("deliverable"),
-            **directions.assignment(run), "purpose": purpose,
+            **directions.assignment(run, attempt.get("id")), "purpose": purpose,
             "assignment_note": attempt.get("assignment_note"),
             "hypothesis": {key: node[key] for key in ("id", "hypothesis", "rationale", "test", "conflicts_with",
                                                      "baseline_observation_id", *HYPOTHESIS_DETAILS) if key in node},
@@ -632,7 +676,7 @@ class RunEngine:
                                  "changed_sources": tree.page_changes.get(row["id"], [])}
                                 for row in ancestry if (summary := row.get("synthesis"))],
             **({"study_overview": study_overview(tree, with_questions=True),
-                "strategy": strategy} if discovery or review else {}),
+                "strategy": strategy} if strategy else {}),
             **({"investment": investment_context(tree), "stagnation": stagnation_candidates(tree),
                 "progress": progress} if review else {}),
         }
@@ -903,7 +947,7 @@ class RunEngine:
             revision = interaction.state(run)["revision"]
             review_requested = None
             framing = needs_framing(run, tree)
-            feed = DecisionFeed()
+            feed = self.feeds[run_id] = DecisionFeed()
             prompt = coordinator_prompt(run, previous[-12:], tree=tree, deciding=bool(previous or frontier),
                                         stagnation=self.record_stagnation(run, tree), feed=feed)
             decision_turn = bool(previous)
@@ -914,9 +958,12 @@ class RunEngine:
                 while True:
                     compacted = getattr(result, "context_compacted", False)
                     if compacted:
-                        feed = DecisionFeed()
+                        feed.after_compaction()
                     can_compact = not compacted and result.stop_reason == "finished"
                     while True:
+                        if feed.pending:
+                            await asyncio.wait(feed.pending.copy())
+                            continue
                         current = self.lookup("run", run_id)
                         cfg = interaction.state(current)
                         if current["status"] != "running" or result.stop_reason == "interrupted":
@@ -946,7 +993,7 @@ class RunEngine:
                         if can_compact:
                             can_compact = False
                             if await compaction.before_wait(session, notes):
-                                feed = DecisionFeed()
+                                feed.after_compaction()
                             # Re-read the database even for a no-op. Work may have finished while compacting.
                             continue
                         await self.wait_for_input(run_id, active, timeout)
@@ -1002,7 +1049,6 @@ class RunEngine:
                                 len(Strategy(tree).decisions))
                     if recovery_progress != progress:
                         recovery_progress = progress
-                        feed = DecisionFeed()
                         result = await session.run(coordinator_prompt(
                             current, [], tree=tree, deciding=True, recovery=True, feed=feed))
                         continue
@@ -1021,6 +1067,7 @@ class RunEngine:
         except Exception as exc:
             self.put("run", self.lookup("run", run_id) | {"status": "failed", "error": str(exc)}, "run.failed")
         finally:
+            self.feeds.pop(run_id, None)
             await self.cancel_workers(run_id)
             self.compute_pools.pop(run_id, None)
             self.tasks.pop(run_id, None)
@@ -1054,6 +1101,27 @@ class RunEngine:
             pool.release(key)
             self.workers.pop(key, None)
 
+    @staticmethod
+    def add_assignment_reason(attempt):
+        context = attempt["context"]
+        context["why_chosen"] = attempt.get("reason")
+        if decision := attempt.get("decision"):
+            context["decision"] = {k: decision[k] for k in (
+                "id", "version", "horizon", "alternative", "reconsider_when", "references") if decision.get(k)}
+
+    def prepare_executor(self, run_id, key):
+        # Re-read after queueing, workspace setup and login. Retain the dispatch-time evidence.
+        latest = self.lookup("run", run_id)
+        attempt = self.attempt_detail(run_id, key)
+        context = attempt["context"]
+        context.pop("pending_history", None)
+        context["prompt_version"] = PROMPT_VERSION
+        context.update(directions.assignment(latest, key))
+        if "in_flight" in context:
+            context["in_flight"] = in_flight(HypothesisTree(self.store, latest), key)
+        attempt["started_user_revision"] = len(latest["notes"])
+        return attempt
+
     async def _execute(self, attempt, pool):
         key, run_id = attempt["id"], attempt["run_id"]
         result = attempt.copy()
@@ -1080,14 +1148,17 @@ class RunEngine:
                 started = monotonic()
                 try:
                     async with self.session(run, workspace, "executor", key) as session:
-                        prompt_attempt = self.attempt_detail(run_id, key)
-                        if not prompt_attempt["context"].get("independent"):
-                            prompt_attempt["context"]["why_chosen"] = prompt_attempt.get("reason")
-                            if decision := prompt_attempt.get("decision"):
-                                prompt_attempt["context"]["decision"] = {k: decision[k] for k in (
-                                    "id", "version", "horizon", "alternative", "reconsider_when", "references")
-                                    if decision.get(k)}
-                        answer = await session.run(executor_prompt(prompt_attempt))
+                        assignment = self.prepare_executor(run_id, key)
+                        started_context = {"context": assignment["context"].copy(),
+                                           "started_user_revision": assignment["started_user_revision"]}
+                        result.update(started_context)
+                        self.put("attempt", self.lookup("attempt", key) | started_context)
+                        self.add_assignment_reason(assignment)
+                        self.executor_feeds[key] = executor_feed.ExecutorFeed(assignment, assignment["context"])
+                        try:
+                            answer = await session.run(executor_prompt(assignment))
+                        finally:
+                            self.executor_feeds.pop(key, None)
                     execution = "completed" if answer.stop_reason == "finished" else answer.stop_reason
                     result.update(report=answer.text, execution_status=execution)
                     if attempt.get("provider") and getattr(answer, "model", None):
@@ -1325,6 +1396,8 @@ class RunEngine:
         # Keep uv's cache inside each workspace, as in development evaluation.
         env["UV_CACHE_DIR"] = str(workspace / ".uv-cache")
         system = COORDINATOR_PROMPT if coordinator else EXECUTOR_PROMPT
+        if coordinator and run.get("max_attempts") is not None:
+            system += DISPATCH_BUDGET
         if coordinator and run.get("secondary"):
             system += HYBRID_PROMPT
         if slots := run.get("compute_slots"):

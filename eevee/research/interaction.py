@@ -98,18 +98,8 @@ def prompt(run, attempts, feed=None):
     lines = [f"Eevee research mode: {cfg['mode']} (revision {cfg['revision']}). "
              f"Default language for research records and consultations: {language}."]
     if cfg["mode"] == "plan":
-        lines.append(
-            "Plan with the user. Investigate the task and sources, publish or revise the solution map via "
-            "strategy_update, then discuss priorities, competing approaches, evidence and evaluation. "
-            "You may delegate background research with deliverable='report'. Respect any user budget. "
-            "Do not start candidate experiments or conclude the study yet. Present the plan via "
-            "consult_user(kind='plan', revision=..., summary=..., options=..., recommendation=..., question=...). "
-            "End the turn after presenting it. Feedback revises the plan until the Interface changes mode.")
+        lines.append("Plan with the user. Do not start candidate experiments or conclude the study yet.")
     elif cfg["mode"] == "interactive":
-        lines.append(
-            "Use consult_user(kind='strategy') at important forks: a premise fails, a new field opens, "
-            "local work dominates, or competing approaches need a value judgment. Give evidence, meaningful "
-            "alternatives, your recommendation and a concrete question. Use kind='progress' for news.")
         if count := cfg.get("every_attempts"):
             done = completed(attempts) - cfg["completed_at_review"]
             lines.append(f"Review every {count} resolved assignments ({done} since the last review). "
@@ -121,8 +111,6 @@ def prompt(run, attempts, feed=None):
                          "consult_user(kind='strategy') before choosing the next work, even if nothing improved.")
         lines.append("Yield after a strategy review until the user replies." if cfg.get("wait_for_review") else
                      "Continue with your recommendation without waiting. Apply later feedback on arrival.")
-    else:
-        lines.append("Choose and continue research autonomously. No routine strategy confirmations.")
     if cfg.get("questions"):
         lines.append(f"Unanswered user decisions. Keep working on independent tasks: {cfg['questions']}")
     if (reply := cfg.get("last_response")) and (not feed or feed.changed("last_response", reply)):
@@ -134,8 +122,8 @@ class Dialogue:
     def __init__(self, store, wake):
         self.store, self.wake = store, wake
 
-    def save(self, run, event, review=None):
-        self.store.save_dialogue(run, event, review)
+    def save(self, run, event, review=None, delivery=None):
+        self.store.save_dialogue(run, event, review, delivery)
         self.wake()
 
     def fallback(self, run, attempts, text, kind):
@@ -190,7 +178,7 @@ class Dialogue:
         self.save(run | {"interaction": cfg}, "research.consultation", review)
         return review
 
-    def respond(self, run, message, *, config=None, reply_to=None):
+    def respond(self, run, message, *, config=None, reply_to=None, audience="all", delivery=None):
         """User feedback and mode changes are not experiment dispatches or native approvals."""
         if run["status"] in ("cancelled", "cancelling") or self.store.get("final", run["id"]):
             raise ValueError("This study has ended.")
@@ -231,5 +219,8 @@ class Dialogue:
         updated = run | {"interaction": cfg, "conclusion_proposal": None}
         if message:
             updated["notes"] = [*run["notes"], message]
-        self.save(updated, "research.mode_changed" if config else "user.direction_recorded", review)
+            if audience != "all":
+                updated["direction_audiences"] = run.get("direction_audiences", {}) | {
+                    str(len(updated["notes"])): audience}
+        self.save(updated, "research.mode_changed" if config else "user.direction_recorded", review, delivery)
         return updated

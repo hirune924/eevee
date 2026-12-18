@@ -211,6 +211,14 @@ class ResearchDelivery(unittest.IsolatedAsyncioTestCase):
         self.assertIn('["d-9", "別の解法9", 1]', started)
         self.assertIn(f'"{h["id"]}": null', started)
         self.assertNotIn("後から出た仮説", render())
+        feed.after_compaction()
+        e.strategy_update("r", dict(change_id="later", previous="updated", evidence_through=0,
+                                     directions=[extras[-1] | {"assumption": "圧縮中に変更した仮定"}]))
+        e.propose_hypothesis("r", "圧縮中に加わった仮説", "why", "how", direction_id="d-9")
+        restored = render()
+        for term in ("圧縮中に変更した仮定", "圧縮中に加わった仮説"):
+            self.assertIn(term, restored)
+        self.assertNotIn("圧縮中に", render())
 
     async def test_late_failed_checks_and_original_metrics_are_retrievable(self):
         checks = {f"check{i}": {"status": "passed", "evidence": "normal"} for i in range(22)}

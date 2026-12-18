@@ -185,7 +185,7 @@ def strategy_brief(strategy, *, continuing):
         if needs_attention(d):
             decisions.append(attention(d) | present(d, "choose", "reason", "alternative", "disposition"))
         elif not continuing:
-            # The active Coordinator just authored these decisions. Restore their rationale after compaction.
+            # A new or resumed session needs the rationale. Within a session keep alerts in full.
             decisions.append(present(d, "id", "version", "direction", "choose", "reason", "disposition",
                                      "alternative", "reconsider_when"))
     return strategy | {"fields": fields, "directions": directions, "decisions": decisions,

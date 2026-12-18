@@ -9,7 +9,8 @@ The guides and design notes below are in Japanese.
 - [起動と権限](usage.md#起動と権限) · [言語設定](usage.md#言語設定) · [Codex と Claude Code の併用](usage.md#codexとclaude-codeの併用)
 - [対話モード](usage.md#対話モード) · [一時停止と再開](usage.md#一時停止と再開) · [研究ビューアー](usage.md#研究ビューアー)
 - [仮説の選択と検証](usage.md#仮説の選択と検証) · [開発中の評価](usage.md#開発中の評価) · [再検証と最終評価](usage.md#再検証と最終評価)
-- [長期探索のコンテキスト](usage.md#長期探索のコンテキスト) · [コードの履歴と作業コピー](usage.md#コードの履歴と作業コピー)
+- [長期探索のコンテキスト](usage.md#長期探索のコンテキスト) · [指示の宛先と受領確認](usage.md#実行中のexecutorに方針を伝える) · [Executorが確認する情報](usage.md#executorが確認する情報)
+- [コードの履歴と作業コピー](usage.md#コードの履歴と作業コピー)
 
 ## 設計と開発
 

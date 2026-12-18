@@ -1,6 +1,8 @@
 """Small, reconstructible views of the study. Source records stay in the run store."""
 
+import asyncio
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from copy import deepcopy
 
 from .tree import ACTIVE_ATTEMPTS, finding
@@ -13,6 +15,30 @@ class DecisionFeed:
 
     def __init__(self):
         self.previous = {}
+        self.restoring = False
+        self.steered = set()
+        self.pending = set()
+
+    def after_compaction(self):
+        """Native context changed, but the conversation and delivery receipts did not."""
+        self.restoring = True
+        # Refresh small, decision-critical sections. Keep the cursors for ordered
+        # instructions, full plans and all map/branch entries, even outside previews.
+        for key in ("contract", "baseline", "progress", "overview", "investment"):
+            self.previous.pop(key, None)
+
+    @contextmanager
+    def delivery(self, revision):
+        # A turn can end between sending a steer and receiving the native acknowledgement.
+        receipt = asyncio.get_running_loop().create_future()
+        self.pending.add(receipt)
+        try:
+            yield
+            if revision is not None:
+                self.steered.add(revision)
+        finally:
+            self.pending.remove(receipt)
+            receipt.set_result(None)
 
     def changed(self, key, value):
         if key in self.previous and self.previous[key] == value:

@@ -16,7 +16,7 @@ from starlette.routing import Route
 
 from .research.engine import ACTIVE, RunEngine, explicit_condition
 from .research.compute import validate_slots
-from .research import interaction
+from .research import executor_feed, interaction
 from .agents.permissions import interface_permissions, native_request
 from .evaluation.development import DEFAULT_RUNNER, stored_runner, validate_runner
 from .language import DEFAULT_LANGUAGE, study_language, validate_language
@@ -143,7 +143,7 @@ class Service:
             run = self.engine.lookup("run", run_id)
             config = interaction.requested(body, interaction.state(run))
             result = await self.engine.steer(run, (body.get("message") or "").strip(), config=config,
-                                             reply_to=body.get("reply_to"))
+                                             reply_to=body.get("reply_to"), audience=body.get("audience", "all"))
             return JSONResponse(result | {"interaction": interaction.state(self.engine.lookup("run", run_id))})
         if action == "consultation":
             review = self.engine.lookup("consultation", body["review_id"])
@@ -153,7 +153,7 @@ class Service:
         if action == "freeze":
             return JSONResponse(self.engine.freeze(run_id, body.get("attempt_id")))
         if action == "evidence":
-            return self.evidence(run_id, body)
+            return JSONResponse(self.evidence(run_id, body))
         if action == "answer":
             return JSONResponse(self.engine.answer(run_id, body["request_id"], body["action"], body.get("answers"),
                                                    remember=body.get("remember") is True))
@@ -182,7 +182,8 @@ class Service:
                 binding = self.contexts[body["context_ref"]]
                 run["completion_condition"] = (explicit_condition(condition, native_request(channel["provider"], binding))
                                                if condition else None)
-            return JSONResponse(await self.engine.steer(run, note, reply_to=body.get("reply_to")))
+            return JSONResponse(await self.engine.steer(run, note, reply_to=body.get("reply_to"),
+                                                        audience=body.get("audience", "all")))
         raise ValueError("Unknown research operation.")
 
     async def events(self, request):
@@ -218,14 +219,34 @@ class Service:
         if run_id is None:
             raise ValueError("Unknown Eevee agent session.")
         action = body["operation"]
+        feed = self.engine.executor_feeds.get(own_id) if reader else None
+
+        def respond(data):
+            if feed:
+                data = executor_feed.attach_pending(self.engine.store, feed, data)
+            return JSONResponse(data)
+
+        if action == "directions_ack" and feed:
+            result = executor_feed.acknowledge(self.engine.store, feed, body["revisions"])
+            self.engine.wake()
+            return respond(result)
         if action == "tree":
             state = self.engine.agent_view(run_id, body.get("hypothesis_id"), view=body.get("view", "overview"),
-                                           detail=body.get("detail", False), offset=body.get("offset", 0))
+                                           detail=body.get("detail", False), offset=body.get("offset", 0),
+                                           revision=body.get("revision"))
             if reader:
                 state.pop("approvals", None)
-            return JSONResponse(state)
+                if "run" in state and not body.get("detail"):
+                    state = executor_feed.reference_scope(state)
+                if feed and ("run" in state or body.get("view") == "directions"):
+                    feed.scope(self.engine.lookup("run", run_id), state)
+            return respond(state)
         if action == "evidence":
-            return self.evidence(run_id, body, brief=not body.get("detail"))
+            if reader and body.get("attempt_id") and not (body.get("detail") or body.get("include_history")):
+                attempt = self.engine.attempt_detail(run_id, body["attempt_id"])
+                return respond({"attempt": executor_feed.evidence_view(attempt),
+                                "more": "Use detail=true for original context and full history."})
+            return respond(self.evidence(run_id, body, brief=not body.get("detail")))
         if action == "compute_slot" and reader:
             pool = self.engine.compute_pool(self.engine.running_study(run_id))
             operation = body.get("action")
@@ -236,17 +257,25 @@ class Service:
             elif operation != "status":
                 raise ValueError("Choose acquire, release or status.")
             state = pool.state()
-            return JSONResponse({"granted": pool.slots is None or own_id in state["holding"],
-                                 "queued": own_id in state["waiting"], **state})
+            return respond({"granted": pool.slots is None or own_id in state["holding"],
+                            "queued": own_id in state["waiting"], **state})
         if action == "experiment_plans":
-            return JSONResponse(self.engine.experiment_plans(
-                run_id, body.get("attempt_id") or own_id, include_history=body.get("include_history", False),
-                offset=body.get("offset", 0)))
+            subject = body.get("attempt_id") or own_id
+            known = body.get("known_revisions")
+            if known is not None and (not isinstance(known, dict) or
+                                      any(type(v) is not int or v < 0 for v in known.values())):
+                raise ValueError("Use a map of attempt IDs to known plan revisions.")
+            data = self.engine.experiment_plans(run_id, subject, include_history=body.get("include_history", False),
+                                                offset=body.get("offset", 0))
+            if feed and subject == own_id:
+                data = feed.board(data, detail=body.get("detail") or body.get("include_history"),
+                                  known_revisions=known)
+            return respond(data)
         if action == "experiment_plan" and reader:
             if body.get("attempt_id", own_id) != own_id or body.get("run_id", run_id) != run_id:
                 raise ValueError("Publish only your own experiment plan.")
-            return JSONResponse(self.engine.publish_plan(run_id, own_id, body["intent"],
-                                                         body.get("previous_revision", 0)))
+            data = self.engine.publish_plan(run_id, own_id, body["intent"], body.get("previous_revision", 0))
+            return respond(feed.board(data, detail=body.get("detail")) if feed else data)
         if reader:
             raise ValueError("Use the Coordinator session to update this study.")
         if action == "consult_user":
@@ -257,7 +286,8 @@ class Service:
             return JSONResponse(present(review, "id", "kind", "status"))
         if action == "directions_update":
             return JSONResponse(self.engine.directions_update(
-                run_id, body["previous"], body["through"], body["retire"], body["reason"], body.get("restore", [])))
+                run_id, body["previous"], body["through"], body["retire"], body["reason"], body.get("restore", []),
+                body.get("policy")))
         if action == "strategy_update":
             saved = self.engine.strategy_update(run_id, body["change"])
             return JSONResponse(present(saved, "id", "change_id", "previous", "evidence_through", "page_refs", "decision_refs"))
@@ -284,6 +314,7 @@ class Service:
             return JSONResponse(comparison)
         if action == "hypothesis_run":
             return receipt(self.engine.run_hypothesis(run_id, body["hypothesis_id"], body.get("reason"),
+                                                           independent=body.get("independent"),
                                                            workload=body.get("workload"),
                                                            deliverable=body.get("deliverable"), **assignment,
                                                            goal=body.get("goal"), from_attempt_id=body.get("from_attempt_id"),
@@ -304,7 +335,8 @@ class Service:
                                                         body.get("evidence")))
         if action == "delegate":
             return receipt(self.engine.delegate(run_id, body["goal"], body.get("parent"), body.get("reason"),
-                                                     body.get("based_on"), purpose=body.get("purpose"), title=body.get("title"),
+                                                     independent=body.get("independent"),
+                                                     based_on=body.get("based_on"), purpose=body.get("purpose"), title=body.get("title"),
                                                      workload=body.get("workload"),
                                                      deliverable=body.get("deliverable"), **assignment))
         if action == "wait":
@@ -347,7 +379,7 @@ class Service:
 
     def evidence(self, run_id, body, *, brief=False):
         if attempt_id := body.get("attempt_id"):
-            return JSONResponse({"attempt": self.engine.attempt_detail(run_id, attempt_id)})
+            return {"attempt": self.engine.attempt_detail(run_id, attempt_id)}
         result = self.engine.search_evidence(run_id, body.get("hypothesis_id"), body.get("mechanism"),
                                              body.get("outcome"), body.get("before"), body.get("limit", 20))
         if brief:
@@ -356,7 +388,7 @@ class Service:
         if not body.get("include_history"):
             result["synthesis_history"] = result["synthesis_history"][-1:]
             result["stagnation_history"] = result["stagnation_history"][-1:]
-        return JSONResponse(result)
+        return result
 
     def app(self):
         @asynccontextmanager

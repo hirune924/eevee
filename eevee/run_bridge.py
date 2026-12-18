@@ -24,6 +24,9 @@ from .research.strategy import Deliverable, StrategyChange
 from .transport import INTERFACE_CHANNEL, local_paths, transport
 
 
+Audience = Literal["all", "future", "coordinator"] | list[str]
+
+
 STUDY_INSTRUCTIONS = (
     "For new studies default to plan, discuss the map with the user, then on their go-ahead enter interactive. "
     "Use auto from the start for autonomous, unattended or benchmark runs. Follow explicit preferences. "
@@ -45,6 +48,10 @@ STUDY_INSTRUCTIONS = (
     "Pass completion_condition only for a concrete endpoint the user requested, quoting their exact words. "
     "An open-ended objective like improving a model has no completion condition. Report progress while it runs; "
     "use research_control to pause or cancel at the user's request. "
+    "Relay study-wide changes promptly to all Executors via research_steer. For a narrower change use "
+    "audience='future', 'coordinator' or specific attempt IDs as requested. Distinguish finishing in-flight work "
+    "from interrupting it. Check executor_deliveries in research_status for important instructions. Only "
+    "confirmed indicates an Executor acknowledged receipt. Report pending or missed recipients accurately. "
     "Use research_steer only for changes the user directs at the study. Leave experiment choices to the "
     "Coordinator when monitoring or evaluating autonomous research. Feedback about Eevee itself is a development "
     "request unless the user also asks to intervene in a study. "
@@ -157,14 +164,14 @@ def operator_server(connection):
     @server.tool()
     async def research_mode(context_ref: str, mode: Mode, every_attempts: int | None = None,
                             every_minutes: float | None = None, wait_for_review: bool | None = None,
-                            message: str | None = None, reply_to: str | None = None) -> dict:
+                            message: str | None = None, reply_to: str | None = None, audience: Audience = "all") -> dict:
         """Change the current study's mode on the user's request. Plan holds new experiments for discussion.
         Interactive continues by default and consults at major decisions or user-specified intervals. Set
         wait_for_review only on explicit request. Auto clears review schedules. Give reply_to for plan approval
         and message for any additional directions. Leaving plan for interactive inherits its review schedule."""
         return await call(context_ref, "mode", mode=mode, every_attempts=every_attempts,
                           every_minutes=every_minutes, wait_for_review=wait_for_review,
-                          message=message, reply_to=reply_to)
+                          message=message, reply_to=reply_to, audience=audience)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     async def research_status(context_ref: str, hypothesis_id: str | None = None, detail: bool = False) -> dict:
@@ -277,13 +284,14 @@ def operator_server(connection):
 
     @server.tool()
     async def research_steer(context_ref: str, message: str, completion_condition: str | None = None,
-                             reply_to: str | None = None) -> dict:
+                             reply_to: str | None = None, audience: Audience = "all") -> dict:
         """Relay a change the user requested for this study, without adding your own research advice.
-        Quote any new explicit completion condition from the user's
+        The Coordinator always receives it. For Executors use all (live and future), future (not yet
+        started), coordinator (none), or a list of active attempt IDs. Quote any new explicit completion condition from the user's
         request. Pass an empty string only when the user asks to remove an earlier completion condition.
         Pass reply_to for a consultation response. Plan feedback revises the plan without starting experiments."""
         return await call(context_ref, "steer", message=message, completion_condition=completion_condition,
-                          reply_to=reply_to)
+                          reply_to=reply_to, audience=audience)
 
     @server.tool()
     async def research_control(context_ref: str, action: Literal["pause", "resume", "cancel"]) -> dict:
@@ -299,36 +307,48 @@ def coordinator_server(connection, *, reader=False):
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     async def tree_read(hypothesis_id: str | None = None, detail: bool = False,
                         view: Literal["overview", "live", "wiki", "decision", "directions"] = "overview",
-                        offset: int = 0) -> dict:
+                        offset: int = 0, revision: int | None = None) -> dict:
         """Study overview or subtree. Follow next_offset for more branches, trials and index entries.
         Use view='live' for work in progress, approval waits and unreviewed IDs. Hypothesis parent_id is
         conceptual, attempt parent is the starting code.
         Use view='decision' to restore the current strategy, pending work, evidence pointers and current directions.
         Use view='directions' for original numbered user instructions and their review. Follow next_offset.
+        For a single original, pass revision=N instead of offset. Revision 0 retrieves the objective.
         Use view='wiki' alone for the map or with a page ID as hypothesis_id for just that page and citations.
         Use hypothesis_evidence(attempt_id=...) for one trial, detail=true for history and full subtree records."""
         return await connection.call("/v1/agent", operation="tree", hypothesis_id=hypothesis_id,
-                                     detail=detail, view=view, offset=offset)
+                                     detail=detail, view=view, offset=offset, revision=revision)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
     async def hypothesis_evidence(hypothesis_id: str | None = None, mechanism: str | None = None,
                                   outcome: Literal["measured", "observed", "unassessed", "failed", "regression"] | None = None,
                                   before: str | None = None, limit: int = 20, attempt_id: str | None = None,
                                   include_history: bool = False, detail: bool = False) -> dict:
-        """Read one original attempt by ID, or a page of findings and doubts. Use before for older pages,
+        """Read one result by ID, or a page of findings and doubts. Use detail=true for the original assignment,
+        earlier plan revisions and the full report. Use before for older pages,
         detail=true for full observation fields and include_history for synthesis and stagnation history."""
         return await connection.call("/v1/agent", operation="evidence", hypothesis_id=hypothesis_id,
                                      mechanism=mechanism, outcome=outcome, before=before, limit=limit, attempt_id=attempt_id,
                                      include_history=include_history, detail=detail)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    async def experiment_plans(attempt_id: str | None = None, include_history: bool = False, offset: int = 0) -> dict:
+    async def experiment_plans(attempt_id: str | None = None, include_history: bool = False, offset: int = 0,
+                               detail: bool = False, known_revisions: dict[str, int] | None = None) -> dict:
         """Read live assignments and shared plans. For a trial (default your own), also find similar past and
-        ongoing work, its results and differences. Use next_offset for more matches. Hints are advisory."""
+        ongoing work, its results and differences. Unchanged entries reference earlier plans. Optionally
+        pass known_revisions keyed by attempt ID to compare against a specific board. Use detail=true
+        for all active plans, including after compaction. Use next_offset for more matches. Hints are advisory."""
         return await connection.call("/v1/agent", operation="experiment_plans", attempt_id=attempt_id,
-                                     include_history=include_history, offset=offset)
+                                     include_history=include_history, offset=offset, detail=detail,
+                                     known_revisions=known_revisions)
 
     if reader:
+        @server.tool()
+        async def directions_ack(revisions: list[int]) -> dict:
+            """Confirm receipt of specific live user directions you have read for this assignment.
+            Recover missing text via tree_read(view='directions', revision=N) before confirming."""
+            return await connection.call("/v1/agent", operation="directions_ack", revisions=revisions)
+
         @server.tool()
         async def compute_slot(action: Literal["acquire", "release", "status"]) -> dict:
             """Manage this Executor's shared CPU/GPU slot. Acquire before heavy work, including in light jobs.
@@ -337,14 +357,15 @@ def coordinator_server(connection, *, reader=False):
             return await connection.call("/v1/agent", operation="compute_slot", action=action)
 
         @server.tool()
-        async def experiment_plan(intent: ExperimentPlan, previous_revision: int = 0) -> dict:
+        async def experiment_plan(intent: ExperimentPlan, previous_revision: int = 0, detail: bool = False) -> dict:
             """Share your own plan before substantial work. State the question, mechanism, test and new learning.
             For an independent perspective start with framing and search_terms. Questions and tests can be
             inherited from the assignment. Include inputs, assumptions, conditions and family when known. Read concurrent and previous matches.
             To change your plan or explain a deliberate replication, resubmit with the returned plan.revision
             as previous_revision and rationale. No approval is required."""
             return await connection.call("/v1/agent", operation="experiment_plan",
-                                         intent=intent.model_dump(exclude_none=True), previous_revision=previous_revision)
+                                         intent=intent.model_dump(exclude_none=True), previous_revision=previous_revision,
+                                         detail=detail)
 
         return server
 
@@ -362,14 +383,16 @@ def coordinator_server(connection, *, reader=False):
 
     @server.tool()
     async def directions_update(previous: int, through: int, retire: list[int], reason: str,
-                                restore: list[int] | None = None) -> dict:
+                                restore: list[int] | None = None, policy: str | None = None) -> dict:
         """Record which original user directions still apply. previous is reviewed_through (initially 0).
         Read every revision through the new 'through' inclusive, paging tree_read(view='directions') as needed.
         Retire only fully superseded, withdrawn, duplicate or completed one-off revisions and explain why.
+        Give policy as a concise, self-contained summary of ALL still active directions after this review.
+        Preserve priorities, constraints, exceptions and decision conditions with source numbers for recovery.
         Use retire=[] to keep everything. Omitted active instructions stay active. Retain uncertain or partially
         active instructions. Restore by original number. Objective, budget, completion and permissions are separate."""
         return await connection.call("/v1/agent", operation="directions_update", previous=previous,
-                                     through=through, retire=retire, reason=reason, restore=restore or [])
+                                     through=through, retire=retire, reason=reason, restore=restore or [], policy=policy)
 
     @server.tool()
     async def strategy_update(change: StrategyChange) -> dict:
@@ -432,9 +455,10 @@ def coordinator_server(connection, *, reader=False):
                              request_id: str | None = None, workload: Workload | None = None,
                              decision_version: str | None = None, direction_id: str | None = None,
                              alternative: str | None = None, reconsider_when: str | None = None,
-                             citations: list[Citation] | None = None) -> dict:
+                             citations: list[Citation] | None = None, independent: bool | None = None) -> dict:
         """Run a registered hypothesis. Explain the choice and name compared hypotheses and supporting attempts.
 
+        Set independent=true to request a fresh framing before showing the existing strategy and recommendations.
         Set from_baseline=true to start independently even under an existing hypothesis. Otherwise,
         with a scalar evaluation, Eevee starts from the best measured candidate at the closest applicable ancestor (or this
         hypothesis if rerunning it). For a repair, pass the failed attempt as from_attempt_id on the same
@@ -449,6 +473,7 @@ def coordinator_server(connection, *, reader=False):
         Reuse request_id only when retrying the same dispatch. Give the trial a short title.
         """
         return await connection.call("/v1/agent", operation="hypothesis_run", hypothesis_id=hypothesis_id,
+                                     independent=independent,
                                      reason=reason, goal=goal, from_attempt_id=from_attempt_id, based_on=based_on,
                                      compared_with=compared_with, purpose=purpose, title=title, screening_plan=screening_plan,
                                      from_baseline=from_baseline, workload=workload,
@@ -494,13 +519,15 @@ def coordinator_server(connection, *, reader=False):
                        workload: Workload | None = None,
                        decision_version: str | None = None, direction_id: str | None = None,
                        alternative: str | None = None, reconsider_when: str | None = None,
-                       citations: list[Citation] | None = None) -> dict:
+                       citations: list[Citation] | None = None, independent: bool | None = None) -> dict:
         """Delegate an independent investigation or diagnostic. Give a reason or reuse decision_id and decision_version. Use
         deliverable=auto for independent design through submission, report for research, candidate for evaluation.
         Use workload=light for research or editing that can start without a compute slot. Default compute.
+        Set independent=true to ask for an original framing before showing recommendations, false for full context.
         In hybrid studies, purpose=strategy_review asks the secondary provider for strategic advice as a report.
         Reuse request_id only to retry the same dispatch. For registered hypotheses use hypothesis_run."""
         return await connection.call("/v1/agent", operation="delegate", goal=goal, reason=reason, parent=parent,
+                                     independent=independent,
                                      workload=workload,
                                      decision_id=decision_id, deliverable=deliverable, request_id=request_id,
                                      decision_version=decision_version, direction_id=direction_id,

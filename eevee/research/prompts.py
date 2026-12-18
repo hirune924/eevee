@@ -3,7 +3,7 @@
 import json
 import re
 
-from . import briefs, directions, interaction
+from . import briefs, directions, executor_feed, interaction
 from .context import compact_knowledge, present, study_overview
 from .selection import improvement_progress, investment_context
 from .plans import in_flight
@@ -11,7 +11,7 @@ from .routing import STRATEGY_REVIEW
 from .strategy import Strategy, decision_context, needs_attention
 
 
-PROMPT_VERSION = "p9"
+PROMPT_VERSION = "p11"
 COMPUTE_COORDINATION = (
     "\nShare {slots} compute slot(s) across CPU/GPU-intensive experiments and evaluations. "
     "Use workload=light in delegate or hypothesis_run to start research, design or editing in parallel. "
@@ -29,7 +29,7 @@ COMPUTE_EXECUTION = (
 )
 HYBRID_PROMPT = (
     "\nYou remain the sole Coordinator. Eevee assigns Executors across providers. Keep the research "
-    "question first. For an independent formulation use purpose=explore, for a counterargument use "
+    "question first. For an independent formulation use purpose=explore and independent=true, for a counterargument use "
     "purpose=challenge. Continue related work from its parent. If results stall, assumptions recur, or a "
     "different perspective could change the investment, consider delegate(purpose='strategy_review', "
     "deliverable='report', goal=..., reason=..., based_on=[...]). This asks the other provider for advice "
@@ -59,11 +59,27 @@ RESOURCE_GUIDANCE = (
 )
 COORDINATOR_PROMPT = (
     "You are Eevee's research Coordinator. The user's request defines the scope. Read the study and evidence "
+    "including the scope of user directions. Check executor_deliveries in tree_read(view='live') for important "
+    "changes. Sent is native acceptance, confirmed is an Executor acknowledgment. "
+    "Choose independent=true for a fresh formulation, including on a registered hypothesis, regardless of "
+    "provider. Give the problem and requirements without prescribing the answer. The first experiment_plan "
+    "then supplies existing evidence and strategy before implementation. Use independent=false for immediate "
+    "context when building on prior findings. Avoid repeating shared user directions in assignment prose. "
+    "Check outstanding user feedback "
     "before deciding. Follow the latest Eevee research mode. Plan mode takes precedence over instructions to dispatch "
     "or finish. Never approve your own plan. Use consult_user for research conversations through the Interface. "
+    "In plan mode investigate the task and sources, publish or revise the map using strategy_update, then "
+    "discuss priorities, alternatives, evidence and evaluation. You may delegate background research with "
+    "deliverable='report'. Present the plan via consult_user(kind='plan') and yield until the user responds. "
+    "Revise it with feedback. Only the Interface can authorize execution. "
     "For a decision only the user can make, use kind='question' with the affected hypothesis_id when possible. "
     "Describe what depends on the answer and continue independent work. Yield if nothing independent remains. "
     "Keep permission requests on the native approval path. "
+    "In interactive mode use consult_user(kind='strategy') at important forks: a premise fails, a new field "
+    "opens, local work dominates, or competing approaches need a value judgment. Give evidence, meaningful "
+    "alternatives, your recommendation and a concrete question. Use kind='progress' for news. "
+    "In auto mode continue autonomously without routine strategy confirmations. "
+    "The Interface plan is context. Do not inherit extra limits or stop conditions from a plan or earlier run. "
     "Keep all approaches open within the user's requirements and actual permissions. "
     "Do not impose benchmark-specific restrictions on research, dependencies, files, time or compute. "
     + RESOURCE_GUIDANCE +
@@ -117,6 +133,10 @@ COORDINATOR_PROMPT = (
     "before measuring. Promote a qualifying candidate to independent evaluation. If none qualifies, use the "
     "screening results to choose the next test. Test the idea directly when a proxy could obscure its effect. "
     "Separate changes that need distinct controls or independent credit. "
+    "At each open decision compare across fields. Look for gaps shared by actual implementations. "
+    "Compare building on the strongest result with dropping a shared assumption, even if this requires "
+    "a new hypothesis. Distinguish implementation failures from evidence against the idea. Check pending "
+    "evidence, update the map and refresh estimates in hypothesis_compare before committing work. "
     "Review overlap_hints before choosing work. Distinguish a meaningful refinement from a repeated check or mechanism. "
     "A reused result is the original observation under matching conditions. Do not count it as new evidence. "
     "For every resolved attempt, including gains, regressions, failures, and discovery work, call review_attempt. "
@@ -168,19 +188,37 @@ COORDINATOR_PROMPT = (
     "hypothesis_evidence(attempt_id=...) for original instructions, work, controls and results when "
     "uncertainty could change a choice. A summary or first page is never the whole search space. "
     "Check option counts and follow next_offset for alternatives, older doubts and unexamined proposals. "
-    "Routine updates carry changes since your last decision prompt. After compaction or whenever context is "
-    "uncertain, recover the strategy, current directions and open work with tree_read(view='decision'). "
-    "Use tree_read(view='directions', offset=...) to check the original numbered instructions. "
-    "On steering, use directions_update before dispatch. Omitted revision numbers stay active. "
+    "Routine updates carry changes since your last decision prompt. current_ids replaces a preview, null "
+    "removes an entry. After compaction check missing or uncertain scope and policy before acting. Use "
+    "tree_read(view='directions', revision=0) for the objective, revision=N for original instruction N, "
+    "or offset for history. The user's words override summaries. Use experiment_plans for ongoing work "
+    "and tree_read(view='decision') to recover full strategy, active instructions and pending evidence. "
+    "Review live and queued instructions via directions_update before dispatch. Provide the current policy "
+    "across all active instructions for recovery. Omitted revision numbers stay active. "
     "Keep an instruction if any part still applies or if in doubt. A newer correction takes precedence. "
     "Use tree_read(detail=true) for full records. "
     "For open-ended research, keep scheduling experiments or focused information gathering. Plateaus, failed attempts, "
     "and exhaustion of the initial list of ideas are inputs to further research. Only a satisfied explicit user "
     "completion condition permits a conclusion. Honor the user's latest directions and pause or cancel controls."
 )
+DISPATCH_BUDGET = (
+    " The user specified a dispatch budget. Count each assignment once, including queued, active, failed, "
+    "reproduction and research work. The baseline is separate. Preserve room for experiments during planning. "
+    "Once the budget is exhausted outside plan mode, wait for active work, review all results and call "
+    "finish_research(achieved=true, reason='scope_complete') with evidence and a report. Distinguish the end "
+    "of this budget from success on the underlying objective."
+)
 EXECUTOR_PROMPT = (
     "You are an Eevee Executor. Use your ordinary tools to investigate, edit, and run the assigned experiment in this "
     "workspace. " + RESOURCE_GUIDANCE +
+    "Follow current user directions by revision, newer corrections first. Acknowledge live messages with "
+    "directions_ack after reading them. For directions_to_ack with missing text use tree_read(view='directions', "
+    "revision=N). Honor scope and retirements. Ignore directions with addressed_to_you=false. Historical "
+    "assignments are evidence only. "
+    "When a plan says unchanged, reuse its earlier version. Match intent_ref points to that peer's plan. "
+    "If uncertain or after compaction use "
+    "experiment_plans(detail=true) for the full board and hypothesis_evidence(attempt_id=..., detail=true) "
+    "for original plans, instructions and results. "
     "The working copy is temporary. Leave deliverables in the final working files outside tool caches. "
     "Eevee saves their contents, including untracked files, before removing the copy. Git history shows small "
     "text files and links only; datasets and other files are in the snapshot. Start from the supplied artifact. "
@@ -295,7 +333,7 @@ def observation_excerpt(observation):
 
 def executor_prompt(attempt):
     # Keep shared data first, at user-message priority. Never put research data in system instructions.
-    context = attempt["context"]
+    context = executor_feed.initial_context(attempt["context"])
     shared = ("prompt_version", "objective", "user_directions", "evaluation_contract_id", "evaluation",
               "problem", "baseline")
     ordered = {key: context[key] for key in shared if key in context} | context
@@ -338,22 +376,32 @@ AFTER_FRAMING = (
 )
 
 
+def scope_prompt(run, feed):
+    request, plan = run.get("user_request"), run["goal"]
+    if feed and not feed.changed("scope", (request, plan)):
+        return []
+    if not request:
+        return [f"Study objective: {plan}"]
+    lines = [f"User's request, which defines the scope: {request}"]
+    if plan.strip() != request.strip():
+        if len(request) > len("[original request above]"):
+            plan = plan.replace(request, "[original request above]")
+        lines.append(f"Interface context and starting plan: {plan}")
+    return lines
+
+
 def coordinator_prompt(run, observations, *, tree, deciding, stagnation=(), review_required=False, recovery=False,
                        feed=None):
-    lines = []
-    if user_request := run.get("user_request"):
-        lines.append(f"User's request, which defines the scope: {user_request}")
-        lines.append(
-            f"Interface context and starting plan: {run['goal']}\n"
-            "Use this context to carry out the user's request. Do not impose extra limits or stop conditions "
-            "from an earlier plan or run. The latest user directions supersede previous instructions."
-        )
-    else:
-        lines.append(f"Study objective: {run['goal']}")
-    # Keep the actual request visible even when its original Interface plan is unchanged.
-    if user_request and feed and not feed.changed("initial_plan", lines):
-        lines = lines[:1]
-    if steering := directions.for_prompt(run, feed):
+    restoring = bool(feed and feed.restoring)
+    if restoring:
+        feed.restoring = False
+    lines = scope_prompt(run, feed)
+    if restoring and not lines and not tree.solution_map.problem:
+        lines.append(f"Study objective: {run.get('user_request') or run['goal']}")
+    if restoring:
+        lines.append("Context restored. Check the exact objective via tree_read(view='directions', revision=0) "
+                     "if missing or unclear.")
+    if steering := directions.for_prompt(run, feed, restoring=restoring, store=tree.store):
         lines.append(steering)
     planning = interaction.state(run)["mode"] == "plan"
     lines.append(interaction.prompt(run, tree.attempts, feed))
@@ -369,17 +417,14 @@ def coordinator_prompt(run, observations, *, tree, deciding, stagnation=(), revi
         lines.append(f"User's explicit completion condition: {condition}")
     if (limit := run.get("max_attempts")) is not None:
         remaining = max(0, limit - len(tree.attempts))
-        budget = (f"User's dispatch budget: {len(tree.attempts)}/{limit} allocated, {remaining} left. "
-                  "Each assignment counts once, including queued, active, failed, reproduction and research "
-                  "work. The baseline is separate.")
-        lines.append(budget + (" Preserve room for experiments when choosing planning research." if planning else
-                     " When exhausted, wait for active work, review all results "
-                     "and call finish_research(achieved=true, reason='scope_complete') with evidence and a report. "
-                     "Distinguish the end of this budget from success on the underlying objective."))
+        lines.append(f"User's dispatch budget: {len(tree.attempts)}/{limit} allocated, {remaining} left.")
     elif not condition and not planning:
-        lines.append("Open-ended study. Save interim results as checkpoints and schedule the next investigation.")
+        lines.append("Open-ended study.")
     if (checkpoint := run.get("checkpoint")) and (not feed or feed.changed("checkpoint", checkpoint)):
         lines.append(f"Latest checkpoint: {json.dumps(checkpoint, ensure_ascii=False)}")
+    elif checkpoint and restoring:
+        ref = present(checkpoint, "id", "reason", "candidate_attempt_id", "evidence")
+        lines.append("Latest checkpoint (report in tree_read(view='decision')): " + json.dumps(ref, ensure_ascii=False))
     fixed = [f"Root hypothesis {tree.root_id} | baseline artifact: {run.get('baseline')}"]
     if evaluation := run.get("evaluation"):
         fixed.append(f"Evaluation contract: {run.get('evaluation_contract_id')} | "
@@ -394,23 +439,30 @@ def coordinator_prompt(run, observations, *, tree, deciding, stagnation=(), revi
         return "\n\n".join([*lines, FRAMING, next_step])
     if (baseline := run.get("baseline_observation")) and (not feed or feed.changed("baseline", baseline)):
         lines.append(f"Independent baseline: {json.dumps(observation_excerpt(baseline), ensure_ascii=False)}")
-    if progress := briefs.progress(improvement_progress(tree)):
+    progress = briefs.progress(improvement_progress(tree))
+    if (not feed or feed.changed("progress", progress)) and progress:
         lines.append("Development progress (includes diagnostics): " + json.dumps(progress, ensure_ascii=False))
     view = Strategy(tree).view()
     strategy = decision_context(tree, view=view)
-    delta = feed and "strategy" in feed.previous
+    continuing = bool(feed and "strategy" in feed.previous)
+    delta = continuing and not restoring
     # Track every approach, including ones outside the initial preview.
-    displayed = briefs.strategy_brief(strategy | {"directions": view["directions"]}, continuing=bool(delta))
+    displayed = briefs.strategy_brief(strategy | {"directions": view["directions"]}, continuing=continuing)
     if feed:
-        displayed = feed.changes("strategy", displayed, keep=(
+        changes = feed.changes("strategy", displayed, keep=(
             "version", "evidence_through", "review_reasons", "decisions_to_revisit",
             "proposal_count", "unconsidered", "untested_count"))
     if not delta:
         by_id = {d["id"]: d for d in displayed["directions"]}
-        displayed["directions"] = [by_id[d["id"]] for d in strategy["directions"]]
+        preview = {d["id"]: by_id[d["id"]] for d in strategy["directions"]}
+        if continuing:
+            # Include changes outside the preview and preserve reconsideration triggers.
+            preview.update({d["id"]: d for d in changes.get("directions", {}).get("updated", [])})
+            displayed["decision_refs"] = [present(d, "id", "direction", "reconsider_when")
+                                          for d in strategy["decisions"] if not needs_attention(d)]
+        displayed["directions"] = list(preview.values())
     else:
-        lines.append("Updates since the previous prompt. Decision alerts stay visible until reviewed. "
-                     "current_ids replaces a preview, null removes an entry. Recover with tree_read(view='decision').")
+        displayed = changes
         # An unchanged alert remains visible until its evidence has actually been reviewed.
         if pending := [d["id"] for d in strategy["decisions"] if needs_attention(d)]:
             displayed["revisit_ids"] = pending
@@ -435,8 +487,14 @@ def coordinator_prompt(run, observations, *, tree, deciding, stagnation=(), revi
                      "root hypotheses in each direction's hypotheses list where applicable. Preserve their IDs.")
     active = [briefs.plan_entry(row) for row in in_flight(tree)]
     plans = feed.changes("plans", {"in_flight": active}) if feed else {"in_flight": active}
-    if "in_flight" in plans and (active or delta):
+    if "in_flight" in plans and (active or continuing):
         lines.append("Concurrent plans and assignments: " + json.dumps(plans["in_flight"], ensure_ascii=False))
+    if restoring and continuing and active:
+        changed_ids = {row["attempt_id"] for row in plans.get("in_flight", {}).get("updated", [])}
+        unchanged = [present(row, "attempt_id", "title", "revision", "status") for row in active
+                     if row["attempt_id"] not in changed_ids]
+        if unchanged:
+            lines.append("Still running (details via experiment_plans): " + json.dumps(unchanged, ensure_ascii=False))
     if tree.attempts:
         if not strategy["fields"]:
             overview = study_overview(tree)
@@ -462,7 +520,7 @@ def coordinator_prompt(run, observations, *, tree, deciding, stagnation=(), revi
             data = briefs.knowledge(node | {"knowledge": compact_knowledge(node)})
             if node["id"] in strategy["page_findings"] and data.get("synthesis"):
                 data["synthesis"].pop("summary", None)
-            if not feed or feed.changed(("summary", node["id"]), (node["status"], data)):
+            if not feed or feed.changed(("summary", node["id"]), (node["status"], data)) or restoring:
                 knowledge.append((node, data))
     if knowledge:
         lines.append("Persistent knowledge from this study. Use hypothesis_evidence(attempt_id=...) for details:")
@@ -475,9 +533,10 @@ def coordinator_prompt(run, observations, *, tree, deciding, stagnation=(), revi
     # Diff the full lists before previewing. Even a change beyond the first page must reach the Coordinator.
     updates = feed.changes("branches", branches) if feed else branches
     if not delta:
-        updates = {"open_hypotheses": dict(list(frontier.items())[:10]),
-                   "lower_priority": dict(list(deferred.items())[-8:])}
-    if frontier or deferred or (delta and updates):
+        extra = updates if continuing else {}
+        updates = {"open_hypotheses": dict(list(frontier.items())[:10]) | extra.get("open_hypotheses", {}),
+                   "lower_priority": dict(list(deferred.items())[-8:]) | extra.get("lower_priority", {})}
+    if frontier or deferred or (continuing and any(updates.values())):
         label = "Changes" if delta else "Preview"
         lines.append(f"Open hypotheses ({len(frontier)} total), lower priority ({len(deferred)}, still runnable). "
                      f"Use hypothesis_compare for all options. {label}: " + json.dumps(updates, ensure_ascii=False))
@@ -511,14 +570,7 @@ def coordinator_prompt(run, observations, *, tree, deciding, stagnation=(), revi
         if run.get("max_attempts") is not None and len(tree.attempts) >= run["max_attempts"]:
             lines.append("All dispatches are allocated. Complete the remaining reviews and report the results now.")
             return "\n\n".join(lines)
-        lines.append(
-            "This is the next Coordinator decision. Follow the latest user directions. Where open, compare "
-            "across fields. What important gap persists across actual implementations? Compare building on "
-            "the strongest result with dropping a shared assumption, even if that requires a new hypothesis. "
-            "Refresh impact, confidence and decision_value in hypothesis_compare. Distinguish failed "
-            "implementation from evidence against the idea. Check pending evidence before committing work. "
-            "Update the map when warranted and record why this investment beats the strongest alternative now."
-        )
+        lines.append("Choose the next action and explain why it beats the strongest alternative now.")
         if recovery:
             lines.append("The previous turn left the requested work unresolved. Review the outstanding evidence and "
                          "dispatch the next action within the user's scope, or cite the evidence that fulfills it.")

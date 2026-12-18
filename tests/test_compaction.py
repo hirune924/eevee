@@ -29,6 +29,127 @@ class Continuity(unittest.IsolatedAsyncioTestCase):
         tree = self.tree()
         return coordinator_prompt(tree.run, [], tree=tree, deciding=True, feed=feed or DecisionFeed())
 
+    async def test_live_receipts_survive_turn_boundary_without_suppressing_unsent_directions(self):
+        e = self.engine
+        e.strategy_update("r", fixtures.MAP)
+        e.put("run", self.tree().run | {"evaluation": None})
+        prompts, signals, deliveries = [], [], []
+        sent = asyncio.Event()
+
+        async def steer(signal):
+            if "[1]" in signal:
+                raise RuntimeError("no active turn")
+            signals.append(signal)
+            sent.set()
+            await asyncio.sleep(0.01)  # The native turn finishes before the acknowledgement.
+
+        async def run(prompt):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                self.assertEqual(await e.steer(self.tree().run, "queued only"), {"status": "saved"})
+                deliveries.append(asyncio.create_task(e.steer(self.tree().run, "repeatable request")))
+                await sent.wait()
+                return NativeResult()
+            if len(prompts) == 2:
+                self.assertEqual(await deliveries[0], {"status": "delivered"})
+                e.directions_update("r", 0, 2, [], "Both apply")
+                e.put("run", self.tree().run | {"notes": [*self.tree().run["notes"], "repeatable request"]})
+                return NativeResult()
+            return NativeResult(stop_reason="interrupted")
+
+        @asynccontextmanager
+        async def opener(options, events):
+            yield SimpleNamespace(id="main", run=run, steer=steer)
+
+        e.opener = opener
+        with patch("eevee.research.engine.cli", return_value="fake"):
+            await asyncio.wait_for(e.coordinate("r"), timeout=5)
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("[2] repeatable request", signals[0])
+        self.assertIn("[1] queued only", prompts[1])
+        self.assertIn("Review revisions 1–2", prompts[1])
+        self.assertNotIn("repeatable request", prompts[1])
+        self.assertIn("[3] repeatable request", prompts[2])
+        self.assertNotIn("queued only", prompts[2])
+        self.assertFalse(e.feeds)
+
+    async def test_policy_restoration_and_exact_direction_reads(self):
+        e = self.engine
+        e.strategy_update("r", fixtures.MAP)
+        tools = self.tools("coordinator", False)
+        request = "Investigate the tail latency of online requests."
+        notes = ["Original focus on throughput", "Correction: prioritize tail latency above throughput"]
+        e.put("run", self.tree().run | {"goal": "Plan\n" + request, "user_request": request, "notes": notes})
+        feed = DecisionFeed()
+        first = self.render(feed)
+        self.assertEqual(first.count(request), 1)
+        policy = "Prioritize high percentiles [2]"
+        await self.tool(tools, "directions_update", previous=0, through=2, retire=[1], reason="corrected", policy=policy)
+        steady = self.render(feed)
+        self.assertNotIn(request, steady)
+        self.assertIn("no longer active: [1]", steady)
+        e.put("run", self.tree().run | {"notes": [*notes, "new condition"]})
+        feed.after_compaction()
+        restored = self.render(feed)
+        self.assertIn(policy, restored)
+        self.assertIn("[3] new condition", restored)
+        for original in [request, *notes]:
+            self.assertNotIn(original, restored)
+        for i, status in enumerate(["retired", "active", "unreviewed"], 1):
+            original = await self.tool(tools, "tree_read", view="directions", revision=i)
+            self.assertEqual(original, {"revision": i, "message": self.tree().run["notes"][i - 1], "status": status})
+        objective = await self.tool(tools, "tree_read", view="directions", revision=0)
+        self.assertEqual(objective["user_request"], request)
+        for revision in (-1, 4, True):
+            with self.assertRaises(ValueError):
+                e.agent_view("r", view="directions", revision=revision)
+        self.assertNotIn("new condition", self.render(feed))
+        resumed = self.render()
+        self.assertIn(notes[1], resumed)
+        self.assertNotIn(notes[0], resumed)
+        self.assertIn(request, resumed)
+
+    def test_legacy_review_and_unchanged_plans_after_compaction(self):
+        e = self.engine
+        e.strategy_update("r", fixtures.MAP)
+        self.trial("active", title="latency test")
+        e.publish_plan("r", "active", fixtures.PLAN)
+        note = "Measure end to end latency including queue time"
+        e.put("run", self.tree().run | {"notes": [note]})
+        feed = DecisionFeed()
+        self.assertIn(note, self.render(feed))
+        e.directions_update("r", 0, 1, [], "Include queue time")
+        feed.after_compaction()
+        restored = self.render(feed)
+        self.assertIn("[1] Include queue time", restored)
+        self.assertNotIn(note, restored)
+        self.assertIn("latency test", restored)
+        self.assertNotIn(fixtures.PLAN["mechanism"], restored)
+        self.assertNotIn("Include queue time", self.render(feed))
+        e.put("run", self.tree().run | {"notes": [note, "Check the 99th percentile"]})
+        e.directions_update("r", 1, 2, [1], "Drop queue time")
+        feed.after_compaction()
+        updated = self.render(feed)
+        self.assertNotIn("Include queue time", updated)
+        self.assertNotIn("Drop queue time", updated)
+        self.assertIn("[2] Check the 99th percentile", updated)
+
+    async def test_compact_replays_unreviewed_live_instruction_and_missing_objective(self):
+        e = self.engine
+        e.put("run", self.tree().run | {"goal": "Measure latency under load"})
+        feed = e.feeds["r"] = DecisionFeed()
+        e.live["r"] = SimpleNamespace(steer=AsyncMock())
+        self.render(feed)
+        await e.steer(self.tree().run, "Use the production workload")
+        self.assertNotIn("Use the production workload", self.render(feed))
+        feed.after_compaction()
+        restored = self.render(feed)
+        self.assertIn("Measure latency under load", restored)
+        self.assertIn("[1] Use the production workload", restored)
+        self.assertNotIn("Use the production workload", self.render(feed))
+        e.live.pop("r")
+        e.feeds.pop("r")
+
     async def test_active_directions_only_and_recoverable_originals(self):
         e = self.engine
         notes = ["Use held-out validation"] + [f"Replace parameter with value {i:04d}" for i in range(1, 1000)]

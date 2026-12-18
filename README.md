@@ -20,6 +20,8 @@ Eevee keeps a persistent record of the search, including negative results and un
 
 The Coordinator prioritizes hypotheses by expected improvement, confidence, and how much a positive or negative result would change the search strategy. Executors share plans before implementation to flag redundant work while preserving deliberate replications.
 
+As the study grows, the Coordinator receives changes to hypotheses, plans, and instructions. Executors see new and revised plans alongside references to unchanged ones. Both roles can retrieve the original evidence and its history. For a fresh perspective, the Coordinator can ask an Executor to propose its own approach before showing it the team's recommendations.
+
 - **Solution map.** The research wiki organizes approaches by field, assumptions, and open questions. It includes directions that have yet to be tested.
 - **Hypothesis tree.** Each branch connects a hypothesis to its experiments, code changes, and results. Findings from child branches inform subsequent decisions, including after a study resumes.
 - **Independent evaluation.** When an Executor submits a candidate, Eevee runs your evaluation command on a saved copy. It supports scalar objectives, multiple metrics, and pass/fail checks. Investigation reports skip scoring. In both cases, the Coordinator receives the findings, limitations, and proposed next experiments.
@@ -58,6 +60,8 @@ Describe your research objective in the CLI and ask Eevee to start a study. Spec
 | **Plan** (default) | Investigates the problem and proposes alternatives. Waits for your approval before starting new experiments. |
 | **Interactive** | Consults you at major decisions or at an interval you specify. Continues with its recommendation unless you ask it to wait. |
 | **Auto** | Selects and runs experiments autonomously. Required permissions and decisions that only you can make still reach the Interface. |
+
+By default, a change in direction goes to the Coordinator and all current and future Executors. You can also ask the Interface to limit it to the Coordinator, to selected trials, or to Executors that have yet to start. The Coordinator always receives the update. Ask the Interface which active Executors acknowledged it. Acknowledgment confirms receipt only.
 
 **Studies have no default trial limit.** Closing the CLI leaves the local research service running. Ask the Interface to pause the study to interrupt active work. To return, launch Eevee in the same project with the same primary agent, reopen the original conversation with `/resume`, and ask to resume the study.
 
